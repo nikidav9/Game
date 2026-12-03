@@ -1,6 +1,6 @@
 # HTTP API
 
-Префикс `/api/v1`. JSON, кроме 204. Изменяющие запросы проверяют источник. Результат мира: `{id,version,profile,state}`. 409 означает изменение версии или конфликт ключа; 422 — практическое задание не пройдено, сохранённый мир не меняется.
+Префикс `/api/v1`. Машиночитаемые маршруты: [OpenAPI 3.1](openapi.json). JSON, кроме 204. Изменяющие запросы проверяют источник. Результат мира: `{id,version,profile,state}`. 409 означает изменение версии или конфликт ключа; 422 — практическое задание не пройдено, сохранённый мир не меняется.
 
 | Метод | Путь | Вход |
 |---|---|---|
@@ -10,12 +10,24 @@
 | POST | /auth/resend-verification, /auth/forgot-password | email, общее подтверждение принятия |
 | POST | /auth/verify-email | одноразовый токен, нужна настройка почты |
 | POST | /auth/reset-password | одноразовый токен и newPassword |
+| POST | /auth/oauth/:provider/start | настроенный Google или GitHub |
+| GET | /auth/oauth/:provider/callback | одноразовый код и state провайдера |
+| POST | /auth/change-email, /auth/confirm-email-change | сессия, пароль или токен нового адреса |
 | GET | /auth/sessions | сессия |
 | DELETE | /auth/sessions/:id | отзыв своего сеанса |
 | POST | /auth/change-password | currentPassword, newPassword |
 | GET | /me | сессия |
+| GET/PATCH | /me/settings | звук и анимация |
+| GET | /me/skills, /me/progress, /me/achievements, /me/entitlements | данные владельца |
 | POST | /me/export | сессия, только данные владельца |
 | DELETE | /me | подтверждённый текущий пароль |
+| GET | /categories, /professions, /virtual-jobs, /campaigns/published | общедоступный учебный каталог |
+| GET | /learning/tasks, /learning/glossary | общедоступные материалы |
+| GET/POST | /learning/progress, /learning/attempts | собственные результаты или попытка |
+| GET | /plans | тарифы; биллинг выключен |
+| GET/POST | /portfolio | список ссылок или явная публикация выбранных миров |
+| GET | /portfolio/public/:slug | обезличенная сводка по непросматриваемой из каталога ссылке |
+| DELETE | /portfolio/:id | отзыв своей ссылки |
 | GET | /worlds, /worlds/:id | сессия и владение |
 | POST | /worlds | profile, trackId (по умолчанию marketing) |
 | POST | /worlds/:id/advance | decision, expectedVersion, idempotencyKey |

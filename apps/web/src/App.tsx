@@ -5,6 +5,7 @@ import { professions, jobs } from '../../../content/catalog.mjs';
 import { techTracks } from '../../../content/tech-tracks.mjs';
 import { marketingWorlds } from '../../../content/marketing-worlds.mjs';
 import type { Grade, TechDecision, TechState, TrackId, TrackDefinition } from './TechWorld';
+import type { AuthoredCampaign, AuthoredState } from './AuthoredWorld';
 import CampaignCheckpoints from './CampaignCheckpoints';
 import OfflineTurns, {queueOfflineTurn} from './OfflineTurns';
 
@@ -14,18 +15,34 @@ const initialTrackByJob:Record<string,string>={cafe:'marketing',startup:'python'
 const trackForJob=(id:string)=>initialTrackByJob[id]??id;
 const jobAvailable=(job:{id:string;available:boolean})=>job.available||Object.hasOwn(marketingWorlds,job.id);
 const TechWorld = lazy(()=>import('./TechWorld'));
+const AuthoredWorld = lazy(()=>import('./AuthoredWorld'));
 const CafeDemo = lazy(()=>import('./CafeDemo'));
 const PortfolioExport = lazy(()=>import('./PortfolioExport'));
 const AccountSecurity = lazy(()=>import('./AccountSecurity'));
 const AdminPanel = lazy(()=>import('./AdminPanel'));
 const LearningEvidence = lazy(()=>import('./LearningEvidence'));
+const PracticePanel = lazy(()=>import('./PracticePanel'));
+const PublishedPortfolio = lazy(()=>import('./PublishedPortfolio'));
+const PublicPortfolio = lazy(()=>import('./PublishedPortfolio').then(m=>({default:m.PublicPortfolio})));
+const PlanPanel = lazy(()=>import('./PlanPanel'));
 const staffRoles=['content_editor','reviewer','support','administrator'] as const;
 type StaffRole=(typeof staffRoles)[number];
 const isStaff=(role:unknown):role is StaffRole=>staffRoles.some(r=>role===r);
 
 type Profile = { name: string; hair: string; hairColor: string; clothing: string; avatar: string; appearance: string; goal: string; level: string };
 type Account = { id: string; email: string; name?: string; csrfToken?: string; emailVerified?:boolean; verificationRequired?:boolean };
-type EmailMode='forgot'|'resend'|'verify'|'reset';
+type EmailMode='forgot'|'resend'|'verify'|'reset'|'change-request'|'change-email';
+const consumesEmailToken=(mode:EmailMode)=>mode==='verify'||mode==='reset'||mode==='change-email';
+type OAuthProvider='google'|'github';
+const providerLabels:Record<OAuthProvider,string>={google:'Google',github:'GitHub'};
+const providerOrigins:Record<OAuthProvider,string>={google:'https://accounts.google.com',github:'https://github.com'};
+const isProvider=(v:unknown):v is OAuthProvider=>v==='google'||v==='github';
+const oauthErrors:Record<string,string>={
+  'account-exists':'Этот адрес уже связан с аккаунтом. Войди исходным способом.',
+  'not-verified':'Провайдер не подтвердил адрес почты. Подтверди его у провайдера и повтори вход.',
+  'failed':'Не удалось завершить внешний вход. Попробуй ещё раз.',
+  'cancelled':'Внешний вход отменён.',
+};
 const canPlay=(account:Account)=>!account.verificationRequired||account.emailVerified===true;
 type Comparison = {offer:string;impressions:number;clicks:number;conversions:number;cr:number|null;cost:number};
 type Report = { week: number; chapter: number; branch: string; title: string; feedback: string; visualChanges?: string | null; competitiveEvent?: string | null; decision?: Decision; metrics: { [key:string]:unknown; impressions?:number;clicks?:number;conversions?:number;spend?:number;revenue?:number;profit?:number;ctr?:number|null;cpc?:number|null;cpm?:number|null;cr?:number|null;cpa?:number|null;roas?:number|null;romi?:number|null;cac?:number|null;ltv?:number|null;returning?:number;operatingCosts?:number; comparison?: Comparison[]|null; metricsNote?:string; } };
@@ -36,20 +53,25 @@ type CafeState = {
 type WorldBase = {id:string;version:number;profile?:Profile};
 type CafeWorld=WorldBase & {state:CafeState};
 type TechWorldRecord=WorldBase & {state:TechState};
-export type World=CafeWorld|TechWorldRecord;
+type AuthoredWorldRecord=WorldBase & {state:AuthoredState};
+export type World=CafeWorld|TechWorldRecord|AuthoredWorldRecord;
 const isTechWorld=(w:World|undefined):w is TechWorldRecord=>!!w&&'trackId' in w.state&&Object.hasOwn(guidedTracks,w.state.trackId);
-const isCafeWorld=(w:World|undefined):w is CafeWorld=>!!w&&!isTechWorld(w);
+const isAuthoredWorld=(w:World|undefined):w is AuthoredWorldRecord=>!!w&&'trackId' in w.state&&w.state.trackId==='authored';
+const isCafeWorld=(w:World|undefined):w is CafeWorld=>!!w&&!isTechWorld(w)&&!isAuthoredWorld(w);
+const titleOf=(w:World)=>isAuthoredWorld(w)?w.state.title:isTechWorld(w)?guidedTracks[w.state.trackId].company:'Кофейня «Зерно»';
+const periodOf=(w:World)=>isAuthoredWorld(w)?'Ход '+w.state.period:isTechWorld(w)?guidedTracks[w.state.trackId].period+' '+w.state.period:'Неделя '+w.state.week;
+const campaignRevisionId=(c:AuthoredCampaign)=>c.revisionId??c.id;
 const technicalPages=['world','tasks','projects','skills','achievements'] as const;
 type TechnicalPage=(typeof technicalPages)[number];
 const isTechnicalPage=(screen:Screen):screen is TechnicalPage=>technicalPages.some(p=>p===screen);
-type Screen = 'world' | 'tasks' | 'professions' | 'library' | 'profile' | 'skills' | 'projects' | 'achievements' | 'pro' | 'settings';
+type Screen = 'world' | 'tasks' | 'professions' | 'community' | 'library' | 'profile' | 'skills' | 'projects' | 'achievements' | 'pro' | 'settings';
 type Dialog = 'owner' | 'mentor' | 'district' | 'finances' | 'audience' | 'sign' | 'ads' | 'auth' | 'email';
 type Decision = { audience: string; channel: string; offer: string; budget: number; retention: string; strategy: string };
 const nextDecision = {audience:'students',channel:'social',offer:'combo',budget:4500,retention:'none',strategy:'balanced'};
 const avatarDefault = {name:'',hair:'Короткая',hairColor:'Каштановые',clothing:'Фиолетовый',avatar:'Путешественник',appearance:'Смуглая',goal:'Испытать профессию',level:'Начинающий'};
 const nav: [Screen, string, string][] = [
   ['world','⌂','Мой мир'], ['tasks','⚔','Рабочие задачи'], ['professions','✦','Карта профессий'],
-  ['projects','◇','Мои проекты'], ['skills','▥','Навыки'], ['achievements','♛','Достижения'], ['library','▤','Справочник']
+  ['community','▣','Авторские сценарии'], ['projects','◇','Мои проекты'], ['skills','▥','Навыки'], ['achievements','♛','Достижения'], ['library','▤','Справочник']
 ];
 const lessons = chapters.map(c=>({...c, note:c.subtitle, owner:c.brief, lesson:c.theory}));
 const professionIcons: Record<string,string> = { marketing:'▥',python:'Py',javascript:'JS',sql:'SQL' };
@@ -119,6 +141,7 @@ export default function App() {
   const advancedUnlocked=worlds.some(w=>isCafeWorld(w)&&((w.state.week>=4&&w.state.chapter>=5)||['won','completed'].includes(w.state.status)));
   const world = worlds.find(w=>w.id===worldId) ?? worlds[0];
   const techWorld=isTechWorld(world)?world:undefined;
+  const authoredWorld=isAuthoredWorld(world)?world:undefined;
   const cafeWorld=isCafeWorld(world)?world:undefined;
   const state=cafeWorld?.state;
   const chapter=state?.chapter ?? 1;
@@ -128,6 +151,16 @@ export default function App() {
   const [modal,setModal]=useState<Dialog|null>(null);
   const [mode,setMode]=useState<'login'|'register'>('register');
   const [emailActions,setEmailActions]=useState(false);
+  const [providers,setProviders]=useState<OAuthProvider[]>([]);
+  const [published,setPublished]=useState<AuthoredCampaign[]>([]);
+  const [publicPortfolioSlug,setPublicPortfolioSlug]=useState<string|null>(()=>{
+    const value=new URLSearchParams(location.hash.slice(1)).get('portfolio');
+    return value&&/^[A-Za-z0-9_-]{32}$/.test(value)?value:null;
+  });
+  const [publishedPending,setPublishedPending]=useState(false);
+  const [publishedError,setPublishedError]=useState('');
+  const [selectedAuthored,setSelectedAuthored]=useState<AuthoredCampaign|null>(null);
+  const [authoredName,setAuthoredName]=useState('');
   const [emailMode,setEmailMode]=useState<EmailMode>('forgot');
   const [emailValue,setEmailValue]=useState('');
   const [emailToken,setEmailToken]=useState('');
@@ -146,8 +179,13 @@ export default function App() {
   const [area,setArea]=useState('Все направления');
   const [avatar,setAvatar]=useState(avatarDefault);
   const [decision,setDecision]=useState<Decision>(nextDecision);
-  const [motion,setMotion]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [motionChoice,setMotionChoice]=useState<boolean|null>(null);
+  const [reduceMotion,setReduceMotion]=useState(()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const motion=motionChoice??!reduceMotion;
   const [sound,setSound]=useState(false);
+  const [settingsPending,setSettingsPending]=useState(false);
+  const audioContext=useRef<AudioContext|null>(null);
+  const settingsBusy=useRef(false);
   const [zoom,setZoom]=useState(false);
   const [lessonIndex,setLessonIndex]=useState<number|null>(null);
   const retry=useRef<{fingerprint:string;key:string} | null>(null);
@@ -169,14 +207,56 @@ export default function App() {
   }
   useEffect(()=>{void loadSession();},[]);
   useEffect(()=>{
+    const preference=window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update=(event:MediaQueryListEvent)=>setReduceMotion(event.matches);
+    preference.addEventListener('change',update);
+    return()=>preference.removeEventListener('change',update);
+  },[]);
+  useEffect(()=>{
+    if(!user)return;
+    const owner=user.id;
     let cancelled=false;
-    void api<{emailActions:boolean}>('/auth/capabilities').then(c=>{
-      if(!cancelled)setEmailActions(c.emailActions===true);
+    setSettingsPending(true);
+    void api<{motion:boolean|null;sound:boolean}>('/me/settings').then(settings=>{
+      if(cancelled||activeAccount.current!==owner)return;
+      setMotionChoice(typeof settings.motion==='boolean'?settings.motion:null);
+      setSound(settings.sound===true);
+    }).catch(()=>{/* Optional remote settings use safe defaults when unavailable. */})
+      .finally(()=>{if(!cancelled&&activeAccount.current===owner)setSettingsPending(false)});
+    return()=>{cancelled=true;};
+  },[user?.id]);
+  useEffect(()=>{
+    let cancelled=false;
+    void api<{emailActions:boolean;oauthProviders?:unknown[]}>('/auth/capabilities').then(c=>{
+      if(!cancelled){setEmailActions(c.emailActions===true);setProviders(Array.isArray(c.oauthProviders)?[...new Set(c.oauthProviders.filter(isProvider))]:[]);}
     }).catch(()=>{/* Optional mail features remain hidden. */});
     const readEmailAction=()=>{
       const params=new URLSearchParams(location.hash.slice(1));
+      const sharedPortfolio=params.get('portfolio');
+      if(sharedPortfolio&&/^[A-Za-z0-9_-]{32}$/.test(sharedPortfolio)){
+        setPublicPortfolioSlug(sharedPortfolio);
+        return;
+      }
+      setPublicPortfolioSlug(null);
+      const oauth=params.get('oauth');
+      if(oauth){
+        history.replaceState(history.state,'',location.pathname+location.search);
+        if(oauth==='success'){
+          void api<Account|{user:Account}>('/me').then(async data=>{
+            const current=getUser(data);
+            if(!current?.id)throw new Error('OAuth session unavailable');
+            setUser(current);setFailure('');setModal(null);
+            const list=canPlay(current)?getWorlds(await api<World[]|{worlds:World[]}>('/worlds')):[];
+            setWorlds(list);setWorldId(list[0]?.id);setScreen(!canPlay(current)?'profile':list.length?'world':'professions');
+            setFeedback('Вход выполнен.');
+          }).catch(()=>{setMode('login');setModal('auth');setFailure(oauthErrors.failed);});
+        }else{
+          setMode('login');setModal('auth');setFailure(Object.hasOwn(oauthErrors,oauth)?oauthErrors[oauth]:oauthErrors.failed);
+        }
+        return;
+      }
       const purpose=params.get('auth');
-      if(purpose!=='verify'&&purpose!=='reset')return;
+      if(purpose!=='verify'&&purpose!=='reset'&&purpose!=='change-email')return;
       const secret=params.get('token')??'';
       // Do not keep email action credentials in an application route or history entry.
       history.replaceState(history.state,'',location.pathname+location.search);
@@ -189,6 +269,15 @@ export default function App() {
     window.addEventListener('hashchange',readEmailAction);
     return()=>{cancelled=true;window.removeEventListener('hashchange',readEmailAction);};
   },[]);
+  useEffect(()=>{
+    if(screen!=='community')return;
+    let cancelled=false;
+    setPublishedPending(true);setPublishedError('');
+    void api<AuthoredCampaign[]>('/campaigns/published').then(list=>{
+      if(!cancelled)setPublished(Array.isArray(list)?list.filter(c=>c&&typeof c.title==='string'&&typeof c.slug==='string'&&typeof c.revision==='number'&&typeof campaignRevisionId(c)==='string'):[]);
+    }).catch(error=>{if(!cancelled)setPublishedError(errorText(error));}).finally(()=>{if(!cancelled)setPublishedPending(false);});
+    return()=>{cancelled=true;};
+  },[screen]);
   useEffect(()=>{
     if(!user||screen!=='settings')return;
     let cancelled=false;
@@ -203,15 +292,27 @@ export default function App() {
     setDecision(d=>({...d,budget:Math.max(0, Math.min(d.budget, state?.adLimit ?? state?.budget ?? 0))}));
   },[cafeWorld?.id,state?.budget,state?.adLimit]);
   useEffect(()=>setTaskGrade(undefined),[world?.id]);
-  function go(to:Screen) {setScreen(to);setFailure('');setFeedback('');if(to!=='professions'){setJob(null);setProfession(null);}}
+  function go(to:Screen) {setScreen(to);setFailure('');setFeedback('');if(to!=='professions'){setJob(null);setProfession(null);}if(to!=='community')setSelectedAuthored(null);}
   function open(to:Dialog) {setModal(to);setFailure('');setLessonIndex(null);}
   function authMode(value:'register'|'login') {setMode(value);setEmailToken('');open('auth');}
-  function openEmail(value:'forgot'|'resend',address=user?.email??''){
+  function authenticateForEmailChange(){setMode('login');open('auth');}
+  function openEmail(value:'forgot'|'resend'|'change-request',address=user?.email??''){
     setEmailMode(value);setEmailValue(address);setEmailToken('');setEmailNotice('');open('email');
+  }
+  async function beginOAuth(provider:OAuthProvider){
+    if(actionBusy.current||!providers.includes(provider))return;
+    actionBusy.current=true;setPosting(true);setFailure('');
+    try {
+      const result=await api<{authorizationUrl:string}>(`/auth/oauth/${provider}/start`,'POST');
+      const target=new URL(result.authorizationUrl);
+      if(target.origin!==providerOrigins[provider]||target.username||target.password)throw new Error(oauthErrors.failed);
+      location.assign(target.href);
+    } catch(e){setFailure(errorText(e));}
+    finally{actionBusy.current=false;setPosting(false);}
   }
   async function submitEmail(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(actionBusy.current||((emailMode==='verify'||emailMode==='reset')&&!emailToken))return;
+    if(actionBusy.current||(consumesEmailToken(emailMode)&&!emailToken))return;
     actionBusy.current=true;setPosting(true);setFailure('');setEmailNotice('');
     const form=new FormData(event.currentTarget);
     try {
@@ -222,6 +323,14 @@ export default function App() {
           const refreshed=getUser(await api<Account|{user:Account}>('/me'));
           setUser(refreshed);if(canPlay(refreshed))setWorlds(getWorlds(await api<World[]|{worlds:World[]}>('/worlds')));
         } catch { /* The link is confirmed even if the viewer is signed out. */ }
+      } else if(emailMode==='change-email'){
+        if(!user){authenticateForEmailChange();return;}
+        await api('/auth/confirm-email-change','POST',{token:emailToken});
+        handleSignedOut();setEmailToken('');setModal('email');
+        setEmailNotice('Адрес изменён. Войди с новой почтой.');
+      } else if(emailMode==='change-request'){
+        await api('/auth/change-email','POST',{currentPassword:form.get('currentPassword'),newEmail:form.get('newEmail')});
+        setEmailNotice('Если новый адрес доступен, на него придёт письмо с одноразовой ссылкой.');
       } else if(emailMode==='reset'){
         const newPassword=form.get('newPassword');
         if(newPassword!==form.get('confirmPassword')){setFailure('Пароли не совпадают.');return;}
@@ -233,7 +342,11 @@ export default function App() {
         await api(path,'POST',{email:emailValue.trim()});
         setEmailNotice('Если для этого адреса нужно действие, на него придёт письмо. Проверь также папку «Спам».');
       }
-    } catch(e){setFailure(errorText(e));}
+    } catch(e){
+      if(emailMode==='change-email'&&e instanceof ApiError&&e.status===401){
+        handleSignedOut();authenticateForEmailChange();setFailure('Войди с прежней почтой, чтобы подтвердить смену адреса.');
+      }else setFailure(errorText(e));
+    }
     finally{actionBusy.current=false;setPosting(false);}
   }
   async function authenticate(event:FormEvent<HTMLFormElement>) {
@@ -243,13 +356,13 @@ export default function App() {
       await api('/auth/'+mode,'POST', {email:form.get('email'),password:form.get('password')});
       const data=getUser(await api<Account|{user:Account}>('/me'));
       const list=canPlay(data)?getWorlds(await api<World[]|{worlds:World[]}>('/worlds')):[];
-      setUser(data); setWorlds(list);setWorldId(list[0]?.id); setModal(null);
-      setScreen(!canPlay(data)?'profile':list.length?'world':'professions');
+      setUser(data); setWorlds(list);setWorldId(list[0]?.id); setModal(emailMode==='change-email'&&emailToken?'email':null);
+      setScreen(!canPlay(data)?'profile':selectedAuthored?'community':list.length?'world':'professions');
     } catch(e) {setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
   function handleSignedOut(){
     csrf='';activeAccount.current=undefined;setUser(null);setStaff(null);setWorlds([]);setWorldId(undefined);setAvatar(avatarDefault);setTaskGrade(undefined);
-    setModal(null);setDecision(nextDecision);retry.current=null;go('world');
+    setModal(null);setDecision(nextDecision);setMotionChoice(null);setSound(false);setSettingsPending(false);retry.current=null;go('world');
   }
   async function logout() {
     if(actionBusy.current)return;actionBusy.current=true;setPosting(true);setFailure('');
@@ -269,6 +382,7 @@ export default function App() {
       return before?ws.map(w=>w.id===candidate.id?candidate:w):[candidate,...ws];
     });
     merge(changed);
+    playConfirmationTone();
     setFeedback('Сервер подтвердил локальный ход.');
     // An idempotent replay may return the original receipt, not the newest world.
     void api<World|{world:World}>(`/worlds/${changed.id}`).then(result=>{
@@ -279,6 +393,27 @@ export default function App() {
     if(advancedJobs.has(id)&&!advancedUnlocked)return;
     setJob(id);
     if(!user) authMode('register');
+  }
+  function closePublicPortfolio(){
+    if(new URLSearchParams(location.hash.slice(1)).has('portfolio'))
+      history.replaceState(history.state,'',location.pathname+location.search);
+    setPublicPortfolioSlug(null);
+  }
+  function selectAuthored(campaign:AuthoredCampaign){
+    setSelectedAuthored(campaign);
+    if(!user)authMode('register');
+  }
+  async function startAuthored(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const revisionId=selectedAuthored&&campaignRevisionId(selectedAuthored);
+    if(!revisionId||!user||actionBusy.current)return;
+    if(!canPlay(user)){go('profile');return;}
+    actionBusy.current=true;setPosting(true);setFailure('');
+    try{
+      const next=getWorld(await api<World|{world:World}>('/worlds','POST',{trackId:'authored',revisionId,profile:{...avatar,name:authoredName}}));
+      setWorlds(before=>[next,...before.filter(w=>w.id!==next.id)]);setWorldId(next.id);go('world');
+    }catch(error){setFailure(errorText(error));}
+    finally{actionBusy.current=false;setPosting(false);}
   }
   async function startWorld(event:FormEvent<HTMLFormElement>) {
     event.preventDefault(); if(!selectedJob||actionBusy.current||advancedJobs.has(selectedJob.id)&&!advancedUnlocked)return;
@@ -291,6 +426,7 @@ export default function App() {
   }
   async function applyDecision(input:Decision|TechDecision):Promise<boolean> {
     if(!world||actionBusy.current)return false;actionBusy.current=true;setPosting(true);setFailure('');setTaskGrade(undefined);
+    if(sound)primeAudio();
     const fingerprint=JSON.stringify([world.id,world.version,input]);
     const isRetry=retry.current?.fingerprint===fingerprint;
     const key=isRetry ? retry.current!.key : controllerKey();
@@ -298,7 +434,7 @@ export default function App() {
     try {
       if(!navigator.onLine&&user){
         await queueOfflineTurn({owner:user.id,worldId:world.id,
-          worldName:isTechWorld(world)?guidedTracks[world.state.trackId].company:'Кофейня «Зерно»',
+          worldName:titleOf(world),
           expectedVersion:world.version,idempotencyKey:key,decision:input});
         setModal(null);
         setFeedback('Ход сохранён на этом устройстве. После подключения отправь его из «Локальных ходов». Мир пока не изменился.');
@@ -313,8 +449,9 @@ export default function App() {
         } catch { /* The confirmed action remains useful if resync is unavailable. */ }
       }
       setWorlds(ws=>ws.map(w=>w.id===latestWorld.id && w.version<=latestWorld.version ? latestWorld : w));setWorldId(changed.id);setModal(null);setScreen('world');
-      setFeedback(latestWorld.version>changed.version ? 'Ход подтверждён. Показано более новое состояние мира.' : (isTechWorld(changed)?'Решение применено.':changed.state.history?.[0]?.title || 'Неделя завершена.'));
+      setFeedback(latestWorld.version>changed.version ? 'Ход подтверждён. Показано более новое состояние мира.' : (isCafeWorld(changed)?changed.state.history?.[0]?.title||'Неделя завершена.':'Решение применено.'));
       retry.current=null;
+      playConfirmationTone();
       window.setTimeout(()=>live.current?.focus(),0);
       return true;
     } catch(e){
@@ -329,12 +466,46 @@ export default function App() {
       return false;
     } finally {actionBusy.current=false;setPosting(false);}
   }
+  function primeAudio(){
+    try{
+      if(!audioContext.current&&typeof AudioContext==='function')audioContext.current=new AudioContext();
+      if(audioContext.current?.state==='suspended')void audioContext.current.resume().catch(()=>undefined);
+    }catch{/* Audio is optional. */}
+  }
+  function playConfirmationTone(){
+    const context=audioContext.current;
+    if(!sound||!context||context.state!=='running')return;
+    try{
+      const tone=context.createOscillator(),gain=context.createGain(),now=context.currentTime;
+      tone.type='sine';tone.frequency.setValueAtTime(660,now);tone.frequency.setValueAtTime(880,now+.07);
+      gain.gain.setValueAtTime(.0001,now);gain.gain.exponentialRampToValueAtTime(.045,now+.022);gain.gain.exponentialRampToValueAtTime(.0001,now+.17);
+      tone.connect(gain);gain.connect(context.destination);tone.start(now);tone.stop(now+.18);
+      tone.onended=()=>{tone.disconnect();gain.disconnect();};
+    }catch{/* Playback must not affect a confirmed turn. */}
+  }
+  async function saveSettings(next:{motion:boolean|null;sound:boolean}){
+    if(settingsBusy.current)return;
+    const owner=user?.id;
+    const before={motion:motionChoice,sound};
+    setMotionChoice(next.motion);setSound(next.sound);setFailure('');
+    if(next.sound)primeAudio();
+    if(!owner)return;
+    settingsBusy.current=true;setSettingsPending(true);
+    try{
+      const saved=await api<{motion:boolean|null;sound:boolean}>('/me/settings','PATCH',next);
+      if(activeAccount.current===owner){setMotionChoice(typeof saved.motion==='boolean'?saved.motion:null);setSound(saved.sound===true);}
+    }catch(e){
+      if(activeAccount.current===owner){setMotionChoice(before.motion);setSound(before.sound);setFailure(errorText(e));}
+    }finally{
+      settingsBusy.current=false;if(activeAccount.current===owner)setSettingsPending(false);
+    }
+  }
   function changeZoom(){setZoom(v=>!v);}
   async function fullscreen(){
     try { if(document.fullscreenElement) await document.exitFullscreen();else if(document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();else setFeedback('В этом браузере полноэкранный режим недоступен.');}
     catch{setFeedback('Не удалось открыть полноэкранный режим.');}
   }
-  const coach = techWorld ? (techWorld.state.status==='active'?'Проверь решение в своей рабочей лаборатории.':'Посмотри итог в журнале проекта.') : state?.status==='won' ? 'Цель достигнута! Посмотри, как изменился мир.' : state ? 'Решение на этой неделе меняет следующую.' : 'Начни в «Зерне» и приведи первых постоянных гостей.';
+  const coach = authoredWorld ? 'Прочитай эпизод и выбери, как продолжить.' : techWorld ? (techWorld.state.status==='active'?'Проверь решение в своей рабочей лаборатории.':'Посмотри итог в журнале проекта.') : state?.status==='won' ? 'Цель достигнута! Посмотри, как изменился мир.' : state ? 'Решение на этой неделе меняет следующую.' : 'Начни в «Зерне» и приведи первых постоянных гостей.';
   const selectedLesson=lessonIndex===null?lesson:lessons[lessonIndex]??lesson;
   const avatarName=world?.profile?.name ?? state?.profile?.name ?? user?.name ?? 'Путешественник';
   const worldClosed = !!state && (state.status==='won' || state.status==='completed' || state.status==='lost');
@@ -353,17 +524,18 @@ export default function App() {
     {errorBlock}
     <button className="gold-button" type="submit" disabled={posting || worldClosed}>{posting?'Считаем последствия…':'Запустить игровую неделю'}</button>
   </form>;
-  const dialogTitle = modal && ({owner:lesson.npc,mentor:'Кот-наставник',district:'Карта района',finances:'Касса · финансы',audience:'Посетители кофейни',sign:'Вывеска и позиционирование',ads:'Рекламный кабинет',auth:mode==='login'?'Вход в SkillTools':'Создать аккаунт',email:({forgot:'Восстановление пароля',resend:'Подтверждение почты',verify:'Подтвердить адрес',reset:'Новый пароль'})[emailMode]}[modal]);
+  const dialogTitle = modal && ({owner:lesson.npc,mentor:'Кот-наставник',district:'Карта района',finances:'Касса · финансы',audience:'Посетители кофейни',sign:'Вывеска и позиционирование',ads:'Рекламный кабинет',auth:mode==='login'?'Вход в SkillTools':'Создать аккаунт',email:({forgot:'Восстановление пароля',resend:'Подтверждение почты',verify:'Подтвердить адрес',reset:'Новый пароль','change-request':'Сменить адрес почты','change-email':'Подтвердить смену почты'})[emailMode]}[modal]);
+  if(publicPortfolioSlug)return <div className="app-shell"><Suspense fallback={<p aria-busy="true">Загружаем учебное портфолио…</p>}><PublicPortfolio api={api} slug={publicPortfolioSlug} onClose={closePublicPortfolio}/></Suspense></div>;
   return <div className="app-shell" data-motion={motion ? 'on' : 'off'}>
     <header className="topbar">
       <button className="brand" onClick={()=>go('world')} aria-label="SkillTools, мой мир"><span className="brand-icon" aria-hidden="true"><BrandMark/></span><span><b>SkillTools</b><small>ОСВАИВАЙ ПРОФЕССИИ</small></span></button>
-      <nav className="nav" aria-label="Главная навигация">{([['world','⚔ Мой мир'],['professions','✦ Профессии'],['library','▤ Библиотека'],['profile','♙ Профиль'],['pro','♛ Pro'],['settings','⚙']] as [Screen,string][]).map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={screen===id?'page':undefined} aria-label={id==='settings'?'Настройки':undefined}>{label}</button>)}<button onClick={()=>void fullscreen()} aria-label="Полноэкранный режим">⛶</button></nav>
+      <nav className="nav" aria-label="Главная навигация">{([['world','⚔ Мой мир'],['professions','✦ Профессии'],['community','▣ Сценарии'],['library','▤ Библиотека'],['profile','♙ Профиль'],['pro','♛ Pro'],['settings','⚙']] as [Screen,string][]).map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={screen===id?'page':undefined} aria-label={id==='settings'?'Настройки':undefined}>{label}</button>)}<button onClick={()=>void fullscreen()} aria-label="Полноэкранный режим">⛶</button></nav>
       {!user && <button className="secondary-button sign-in" onClick={()=>authMode('login')}>Войти</button>}
     </header>
     <div className="layout">
       <aside className="sidebar" aria-label="Меню игры">
         <nav className="side-nav">{nav.map(([id,icon,label])=><button key={id} onClick={()=>go(id)} aria-current={screen===id?'page':undefined}><span aria-hidden="true">{icon}</span> {label}</button>)}</nav>
-        <div className="hero-id"><span aria-hidden="true">✦</span><b>{avatarName}</b><small>{techWorld?guidedTracks[techWorld.state.trackId].title:state?.xp?'Маркетолог':'Новый герой'}</small></div>
+        <div className="hero-id"><span aria-hidden="true">✦</span><b>{avatarName}</b><small>{authoredWorld?'Авторский сценарий':techWorld?guidedTracks[techWorld.state.trackId].title:state?.xp?'Маркетолог':'Новый герой'}</small></div>
         <div className="map-path"><WorldMap onChoose={(id)=>{ go('professions'); setProfession(id);setJob(null);setQuery('');setArea('Все направления'); }}/></div>
       </aside>
 
@@ -372,7 +544,8 @@ export default function App() {
           {!modal && errorBlock}
           {!modal && feedback && <div className="feedback" role="status" tabIndex={-1} ref={live}>{feedback}</div>}
           {techWorld && isTechnicalPage(screen) && <Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем профессиональный мир…</p></section>}><TechWorld key={`${techWorld.id}:${techWorld.state.chapter}`} world={techWorld} page={screen} posting={posting} motion={motion} grade={taskGrade} advance={applyDecision} onBrowse={()=>go('professions')}/></Suspense>}
-          {screen==='world' && !techWorld && <>
+          {authoredWorld&&isTechnicalPage(screen)&&<Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем сценарий…</p></section>}><AuthoredWorld key={`${authoredWorld.id}:${authoredWorld.state.currentNode}:${authoredWorld.state.period}`} world={authoredWorld} page={screen} posting={posting} advance={applyDecision} onBrowse={()=>go('community')}/></Suspense>}
+          {screen==='world' && !techWorld && !authoredWorld && <>
             <section className="panel world-hero">
               <div className="panel-heading"><div><p className="eyebrow">{world?'КАМПАНИЯ 01 · МАРКЕТИНГ':'ГИЛЬДИЯ ПРОФЕССИЙ'}</p><h1>{world?'Кофейня «Зерно»':'Осваивай профессии. Создавай свой мир'}</h1></div>{state && <span className="week-badge">Неделя {state.week}</span>}</div>
               <p>{world?'Каждое решение меняет кофейню: гостей, кассу и доверие владельца.':'Освой рабочие навыки в сюжетной браузерной RPG. Первый мир — небольшая кофейня, которую предстоит развить.'}</p>
@@ -390,8 +563,10 @@ export default function App() {
             <section className="panel"><div className="panel-heading"><h2>Главы кофейни</h2></div><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title} data-state={i+1<chapter?'passed':i+1===chapter?'current':'locked'}><span aria-hidden="true">{i+1<chapter?'✓':i+1===chapter?'▶':'◇'}</span><div><b>{i+1}. {l.title}</b><small>{l.note}</small></div>{i+1<=chapter && world && <button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Разбор</button>}</li>)}</ol></section>
           </>}
           {screen==='professions' && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ГИЛЬДИЯ ПРОФЕССИЙ</p><h1>{selectedJob&&user ? 'Создай своего героя' : selectedProfession ? 'Учебные вакансии' : 'Выбери профессию'}</h1></div></div>
+            {!selectedJob&&<p><button className="secondary-button" onClick={()=>go('community')}>Открыть авторские сценарии</button></p>}
             {selectedJob && user ? <form onSubmit={startWorld}>
               <p>Учебная вакансия: <strong>{selectedJob.title}</strong>. {selectedJob.difficulty} уровень. {selectedJob.requirements}.</p>
+              <div className="hero-id"><span><HeroPortrait look={avatar} label="Предпросмотр внешности героя" className="st-avatar-large"/></span></div>
               <div className="form-grid">
                 <label className="form-field">Имя героя<input required maxLength={40} autoComplete="off" value={avatar.name} onChange={e=>setAvatar(p=>({...p,name:e.target.value}))}/></label>
                 {([['appearance','Внешность',['Смуглая','Светлая','Тёмная']],['hair','Причёска',['Короткая','Волнистая','Собранная']],['hairColor','Цвет волос',['Каштановые','Рыжие','Серебристые']],['clothing','Цвет одежды',['Фиолетовый','Синий','Зелёный']],['avatar','Аватар',['Путешественник','Искатель','Следопыт']],['goal','Цель',['Испытать профессию','Развить навыки','Собрать портфолио']],['level','Уровень',['Начинающий','Знаком с основами']]] as const).map(([key,label,values])=><label className="form-field" key={key}>{label}<select value={avatar[key]} onChange={e=>setAvatar(p=>({...p,[key]:e.target.value}))}>{values.map(v=><option key={v}>{v}</option>)}</select></label>)}
@@ -416,29 +591,39 @@ export default function App() {
               <div className="catalog-grid">{professions.filter((p,i)=>(i<4||showPlanned||query.trim()||area!=='Все направления')&&(area==='Все направления'||area===p.category) && (p.title+' '+p.summary+' '+p.skills.join(' ')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim())).map(p=>
                 <article className="job-card" key={p.id}><div className="job-icon" aria-hidden="true">{professionIcons[p.id]||'◇'}</div><h2>{p.title}</h2><p>{p.summary}</p><p><strong>Навыки:</strong> {p.skills.join(', ')}</p><p><strong>Мир:</strong> {p.world}</p><p>{p.difficulty} · {p.requirements}</p><p>{p.example}</p>{jobs.some(j=>j.professionId===p.id) ? <button className={p.available?'gold-button':'secondary-button'} onClick={()=>{setProfession(p.id);setJob(null);}}>{p.available?'Выбрать профессию':'Посмотреть будущие вакансии'}</button> : <p>Запланировано</p>}</article>)}</div>
             </>}
-            {worlds.length>0&&<div className="panel"><h2>Сохранённые миры</h2>{worlds.map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{isTechWorld(w)?guidedTracks[w.state.trackId].company:'«Зерно»'} · {w.profile?.name ?? 'Герой'} · {isTechWorld(w)?guidedTracks[w.state.trackId].period+' '+w.state.period:'Неделя '+w.state.week}</button>)}</div>}
+            {worlds.length>0&&<div className="panel"><h2>Сохранённые миры</h2>{worlds.map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{titleOf(w)} · {w.profile?.name ?? 'Герой'} · {periodOf(w)}</button>)}</div>}
           </section>}
-          {screen==='tasks' && !techWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
+          {screen==='community'&&<section className="panel"><div className="panel-heading"><div><p className="eyebrow">ПРОВЕРЕНО РЕДАКЦИЕЙ · УЧЕБНЫЕ СИМУЛЯЦИИ</p><h1>Авторские сценарии</h1></div></div>
+            <p>Это опубликованные истории для практики навыков, не вакансии и не работа у реальных работодателей.</p>
+            {selectedAuthored&&user?<form onSubmit={startAuthored}><h2>{selectedAuthored.title}</h2><p>Редакция {selectedAuthored.revision} закрепится за этим миром.</p><label className="form-field">Имя героя<input required maxLength={40} value={authoredName} onChange={e=>setAuthoredName(e.target.value)}/></label>
+              <button className="gold-button" type="submit" disabled={posting}>Начать сценарий</button>{' '}<button className="secondary-button" type="button" onClick={()=>setSelectedAuthored(null)}>Назад к сценариям</button>
+            </form>:publishedPending?<p aria-busy="true">Загружаем опубликованные сценарии…</p>:publishedError?<p className="notice" role="alert">{publishedError}</p>:published.length?
+              <div className="catalog-grid">{published.map(c=><article className="job-card" key={campaignRevisionId(c)}><p className="eyebrow">АВТОРСКИЙ СЦЕНАРИЙ</p><h2>{c.title}</h2><p>Редакция {c.revision}{typeof c.episodes==='number'?' · Эпизодов: '+c.episodes:''}</p><button className="gold-button" onClick={()=>selectAuthored(c)}>Выбрать сценарий</button></article>)}</div>
+            :<p>Пока нет опубликованных сценариев. Основные профессии доступны в гильдии.</p>}
+            {worlds.some(isAuthoredWorld)&&<><h2>Сохранённые авторские миры</h2>{worlds.filter(isAuthoredWorld).map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{w.state.title} · Редакция {w.state.revision} · {periodOf(w)}</button>)}</>}
+          </section>}
+          {screen==='tasks' && !techWorld && !authoredWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
           {screen==='library' && <section className="panel"><h1>Библиотека знаний</h1><p>Короткие материалы по профессиям. Их можно открыть в любой момент.</p><h2>Маркетинг</h2>{lessons.map(l=><details key={l.title}><summary>{l.title} · {l.note}</summary><p>{l.lesson}</p><p><strong>Пример:</strong> {l.example}</p></details>)}<h2>Словарь метрик</h2>{glossary.map(item=><details key={item.term}><summary>{item.term} · {item.name}</summary><p><strong>{item.formula}</strong></p><p>{item.meaning}</p></details>)}{Object.entries(guidedTracks).map(([id,t])=><div key={id}><h2>{t.title}</h2>{t.chapters.map(c=><details key={c.id}><summary>{c.title}</summary><p>{c.lesson}</p><p><strong>Навыки:</strong> {c.skills.join(', ')}</p></details>)}</div>)}</section>}
-          {screen==='skills' && !techWorld && <section className="panel"><h1>Навыки</h1><p>{state?.week ? 'По отмеченным темам ты уже применял знания на практике.' : 'Примени знания в игре, чтобы здесь появились изученные темы.'}</p><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title}><span>{state?.history?.some(h=>h.chapter===i+1)?'✓':'◇'}</span><b>{l.note}</b><button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Материал</button></li>)}</ol></section>}
-          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/></Suspense>}
+          {screen==='skills' && !techWorld && !authoredWorld && <section className="panel"><h1>Навыки</h1><p>{state?.week ? 'По отмеченным темам ты уже применял знания на практике.' : 'Примени знания в игре, чтобы здесь появились изученные темы.'}</p><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title}><span>{state?.history?.some(h=>h.chapter===i+1)?'✓':'◇'}</span><b>{l.note}</b><button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Материал</button></li>)}</ol></section>}
+          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user}/></Suspense>}
           {world&&user&&(screen==='tasks'||screen==='projects')&&<CampaignCheckpoints<World> key={world.id} worldId={world.id} api={api} onRestored={next=>acceptRestored(next,user.id)}/>}
           {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSynced={next=>acceptSynced(next,user.id)}/>}
-          {screen==='projects' && <Suspense fallback={null}><PortfolioExport worlds={worlds}/></Suspense>}
-          {screen==='projects' && !techWorld && <section className="panel"><h1>Учебные проекты</h1><p>Здесь собраны решения и результаты в выбранном мире. Это учебный опыт.</p>{state?.history?.length ? state.history.map(r=><details key={r.week}><summary>Неделя {r.week} · {r.title}</summary><p>{r.feedback}</p><MetricGrid report={r}/></details>) : <p>Первый отчёт появится после игровой недели.</p>}</section>}
-          {screen==='achievements' && !techWorld && <section className="panel"><h1>Достижения</h1><dl className="status-grid"><div><dt>☕ Первая неделя</dt><dd>{state?.week?'Открыто':'Заверши первую неделю'}</dd></div><div><dt>✦ Кофейня растёт</dt><dd>{(state?.stage??0)>1?'Открыто':'Достигни второй стадии кофейни'}</dd></div><div><dt>♛ Дело пошло</dt><dd>{state?.status==='won'?'Открыто':'Успешно заверши кампанию'}</dd></div></dl></section>}
-          {screen==='profile' && <section className="panel"><h1>Профиль</h1>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
+          {screen==='projects' && <Suspense fallback={null}><PortfolioExport worlds={worlds}/>{user&&<PublishedPortfolio key={user.id} api={api} worlds={worlds}/>}</Suspense>}
+          {screen==='projects' && !techWorld && !authoredWorld && <section className="panel"><h1>Учебные проекты</h1><p>Здесь собраны решения и результаты в выбранном мире. Это учебный опыт.</p>{state?.history?.length ? state.history.map(r=><details key={r.week}><summary>Неделя {r.week} · {r.title}</summary><p>{r.feedback}</p><MetricGrid report={r}/></details>) : <p>Первый отчёт появится после игровой недели.</p>}</section>}
+          {screen==='achievements' && !techWorld && !authoredWorld && <section className="panel"><h1>Достижения</h1><dl className="status-grid"><div><dt>☕ Первая неделя</dt><dd>{state?.week?'Открыто':'Заверши первую неделю'}</dd></div><div><dt>✦ Кофейня растёт</dt><dd>{(state?.stage??0)>1?'Открыто':'Достигни второй стадии кофейни'}</dd></div><div><dt>♛ Дело пошло</dt><dd>{state?.status==='won'?'Открыто':'Успешно заверши кампанию'}</dd></div></dl></section>}
+          {screen==='profile' && <section className="panel"><h1>Профиль</h1>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
           {screen==='profile'&&user&&<Suspense fallback={null}><AccountSecurity key={user.id} api={api} onSignedOut={handleSignedOut}/></Suspense>}
           {screen==='pro' && <section className="panel"><p className="eyebrow">ДЕМОНСТРАЦИЯ · БЕЗ ОПЛАТЫ</p><h1>SkillTools Pro</h1><p>Базовый мир и основные знания бесплатны. Дополнительные кампании и комплексные проекты пока запланированы. Оплата не подключена.</p><button className="gold-button" onClick={()=>go('professions')}>Открыть доступные кампании</button></section>}
-          {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label><input type="checkbox" checked={motion} onChange={e=>setMotion(e.target.checked)}/> Игровые анимации</label><label><input type="checkbox" checked={sound} onChange={e=>setSound(e.target.checked)}/> Звуки сцены</label></div><p>Эти настройки применяются к текущему сеансу.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
+          {screen==='pro'&&<Suspense fallback={null}><PlanPanel api={api} signedIn={!!user}/></Suspense>}
+          {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звук подтверждённого хода</label></div><p>{user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
         </>}
       </main>
       <aside className="status-panel" aria-label="Статистика мира">
-        <section className="panel player-panel"><div className="hero-id"><span aria-hidden="true"><HeroPortrait variant={Math.max(0,['Путешественник','Искатель','Следопыт'].indexOf(world?.profile?.avatar ?? state?.profile?.avatar ?? 'Путешественник'))}/></span><b>{avatarName}</b><small>{state?.xp?'Стажёр':'Новичок'}</small></div>{techWorld ? <><p>Рабочих ходов: {techWorld.state.period}</p><progress className="meter" aria-label="Прогресс кампании" value={techWorld.state.period} max={guidedTracks[techWorld.state.trackId].chapters.length}/></> : <><p>Опыт: {number(state?.xp??0)} XP</p><progress className="meter" aria-label="Опыт до следующего уровня" value={(state?.xp??0)%100} max="100"/></>}</section>
+        <section className="panel player-panel"><div className="hero-id"><span aria-hidden="true"><HeroPortrait look={world?.profile??state?.profile} variant={Math.max(0,['Путешественник','Искатель','Следопыт'].indexOf(world?.profile?.avatar ?? state?.profile?.avatar ?? 'Путешественник'))}/></span><b>{avatarName}</b><small>{state?.xp?'Стажёр':'Новичок'}</small></div>{techWorld ? <><p>Рабочих ходов: {techWorld.state.period}</p><progress className="meter" aria-label="Прогресс кампании" value={techWorld.state.period} max={guidedTracks[techWorld.state.trackId].chapters.length}/></> : <><p>Опыт: {number(authoredWorld?.state.metrics.xp??state?.xp??0)} XP</p><progress className="meter" aria-label="Опыт до следующего уровня" value={(authoredWorld?.state.metrics.xp??state?.xp??0)%100} max="100"/></>}</section>
         <section className="panel mentor-panel"><span aria-hidden="true"><CatPortrait/></span><div><b>Кот-наставник</b><p>{coach}</p></div></section>
-        {techWorld?<section className="panel"><h2>Состояние мира</h2><p>{guidedTracks[techWorld.state.trackId].company}</p><p>{techWorld.state.status==='active' ? 'Работа продолжается' : 'Кампания завершена'}</p><button className="secondary-button" onClick={()=>go('tasks')}>Рабочие задачи</button></section>:<section className="panel"><h2>Состояние мира</h2><dl className="status-grid"><div><dt>Доверие владельца</dt><dd>{state?.trust ?? 70}/100</dd></div><div><dt>Бюджет рекламы</dt><dd>{money(state?.budget??50000)}</dd></div><div><dt>Гостей в день</dt><dd>{number(state?.visitors??12)}</dd></div><div><dt>Прибыль за неделю</dt><dd>{money(state?.profit)}</dd></div>{state && <><div><dt>Касса</dt><dd>{money(state.cash)}</dd></div><div><dt>Репутация</dt><dd>{state.reputation??0}/100</dd></div></>}<div><dt>Прогресс</dt><dd>{chapter}/6</dd></div></dl></section>}
-        <section className="panel"><h2>Твои достижения</h2><div className="award-icons" aria-label="Значки достижений"><span data-unlocked={!!state?.week||!!techWorld?.state.period} title="Первая неделя">☕</span><span data-unlocked={(state?.stage??0)>1||(techWorld?.state.period??0)>1} title="Кофейня растёт">✦</span><span data-unlocked={state?.status==='won'||techWorld?.state.status==='complete'} title="Дело пошло">♛</span></div></section>
+        {authoredWorld?<section className="panel"><h2>Состояние мира</h2><p>{authoredWorld.state.title}</p><p>{periodOf(authoredWorld)} · Редакция {authoredWorld.state.revision}</p><button className="secondary-button" onClick={()=>go('tasks')}>Рабочая задача</button></section>:techWorld?<section className="panel"><h2>Состояние мира</h2><p>{guidedTracks[techWorld.state.trackId].company}</p><p>{techWorld.state.status==='active' ? 'Работа продолжается' : 'Кампания завершена'}</p><button className="secondary-button" onClick={()=>go('tasks')}>Рабочие задачи</button></section>:<section className="panel"><h2>Состояние мира</h2><dl className="status-grid"><div><dt>Доверие владельца</dt><dd>{state?.trust ?? 70}/100</dd></div><div><dt>Бюджет рекламы</dt><dd>{money(state?.budget??50000)}</dd></div><div><dt>Гостей в день</dt><dd>{number(state?.visitors??12)}</dd></div><div><dt>Прибыль за неделю</dt><dd>{money(state?.profit)}</dd></div>{state && <><div><dt>Касса</dt><dd>{money(state.cash)}</dd></div><div><dt>Репутация</dt><dd>{state.reputation??0}/100</dd></div></>}<div><dt>Прогресс</dt><dd>{chapter}/6</dd></div></dl></section>}
+        <section className="panel"><h2>Твои достижения</h2><div className="award-icons" aria-label="Значки достижений"><span data-unlocked={!!state?.week||!!techWorld?.state.period||!!authoredWorld?.state.period} title="Первая неделя">☕</span><span data-unlocked={(state?.stage??0)>1||(techWorld?.state.period??0)>1} title="Кофейня растёт">✦</span><span data-unlocked={state?.status==='won'||techWorld?.state.status==='complete'||authoredWorld?.state.status==='complete'} title="Дело пошло">♛</span></div></section>
         <section className="panel pro-panel"><h2>♛ SkillTools Pro</h2><p>Дополнительные миры и сложные задания.</p><button className="gold-button" onClick={()=>go('pro')}>Узнать больше</button></section>
       </aside>
     </div>
@@ -449,14 +634,17 @@ export default function App() {
         {mode==='register'&&<p>Пароль должен содержать минимум 8 символов.</p>}{errorBlock}<button type="submit" className="gold-button" disabled={posting}>{posting?'Подожди…':mode==='register'?'Зарегистрироваться':'Войти'}</button>{' '}
         <button type="button" className="secondary-button" onClick={()=>authMode(mode==='register'?'login':'register')}>{mode==='register'?'У меня есть аккаунт':'Новый аккаунт'}</button>
       </form>}
-      {modal==='auth'&&mode==='login'&&emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('forgot')}>Забыли пароль?</button>{' '}<button className="secondary-button" onClick={()=>openEmail('resend')}>Подтвердить почту</button></p>}
-      {modal==='email' && (emailNotice ? <><p role="status">{emailNotice}</p>{user?<button className="gold-button" onClick={()=>{setModal(null);go(canPlay(user)?'professions':'profile');}}>Продолжить</button>:<button className="gold-button" onClick={()=>authMode('login')}>Вернуться ко входу</button>}</> :
+      {modal==='auth'&&providers.length>0&&!(emailMode==='change-email'&&emailToken)&&<div className="scene-controls">{providers.map(p=><button key={p} type="button" className="secondary-button" disabled={posting} onClick={()=>void beginOAuth(p)}>Войти через {providerLabels[p]}</button>)}</div>}
+      {modal==='auth'&&mode==='login'&&emailActions&&!(emailMode==='change-email'&&emailToken)&&<p><button className="secondary-button" onClick={()=>openEmail('forgot')}>Забыли пароль?</button>{' '}<button className="secondary-button" onClick={()=>openEmail('resend')}>Подтвердить почту</button></p>}
+      {modal==='email' && emailMode==='change-email' && !user && !emailNotice ? <><p>Чтобы подтвердить новый адрес, сначала войди с прежней почтой.</p>{errorBlock}<button className="gold-button" disabled={!emailToken} onClick={authenticateForEmailChange}>Войти с прежней почтой</button></> :
+       modal==='email' && (emailNotice ? <><p role="status">{emailNotice}</p>{user?<button className="gold-button" onClick={()=>{setModal(null);go(emailMode==='change-request'||!canPlay(user)?'profile':'professions');}}>Продолжить</button>:<button className="gold-button" onClick={()=>authMode('login')}>Вернуться ко входу</button>}</> :
         <form onSubmit={submitEmail}>
           {emailMode==='forgot'||emailMode==='resend'?<label className="form-field">Электронная почта<input type="email" autoComplete="email" required value={emailValue} onChange={e=>setEmailValue(e.target.value)}/></label>
+           :emailMode==='change-request'?<div className="form-grid"><label className="form-field">Новая электронная почта<input name="newEmail" type="email" autoComplete="email" required/></label><label className="form-field">Текущий пароль<input name="currentPassword" type="password" autoComplete="current-password" minLength={8} required/></label></div>
            :emailMode==='reset'?<div className="form-grid"><label className="form-field">Новый пароль<input name="newPassword" type="password" autoComplete="new-password" minLength={8} required/></label><label className="form-field">Повтори пароль<input name="confirmPassword" type="password" autoComplete="new-password" minLength={8} required/></label></div>
-           :<p>Подтверди адрес, указанный при регистрации.</p>}
+           :<p>{emailMode==='change-email'?'Подтверди смену адреса. Все текущие сеансы завершатся.':'Подтверди адрес, указанный при регистрации.'}</p>}
           {errorBlock}
-          <button type="submit" className="gold-button" disabled={posting||((emailMode==='verify'||emailMode==='reset')&&!emailToken)}>{posting?'Подожди…':emailMode==='verify'?'Подтвердить адрес':emailMode==='reset'?'Сохранить новый пароль':'Запросить письмо'}</button>{' '}
+          <button type="submit" className="gold-button" disabled={posting||(consumesEmailToken(emailMode)&&!emailToken)}>{posting?'Подожди…':emailMode==='verify'?'Подтвердить адрес':emailMode==='reset'?'Сохранить новый пароль':emailMode==='change-email'?'Подтвердить смену адреса':'Запросить письмо'}</button>{' '}
           <button type="button" className="secondary-button" onClick={()=>authMode('login')}>Вернуться ко входу</button>
         </form>)}
       {modal==='owner' && <><p className="eyebrow">{lesson.title}</p><p>{lesson.owner}</p><button className="gold-button" onClick={()=>open('mentor')}>Поговорить с наставником</button></>}

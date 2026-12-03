@@ -184,7 +184,7 @@ export default function AdminPanel({role,accountId,api}:Props){
   const row=asRecord(result)??asRecord(await api<unknown>(path));
   if(row)fill(row);
   setConfirm(null);
-  setNote(name==='publish'?'Опубликовано в контентном кабинете. Активные игровые миры не изменились.':'Статус версии обновлён.');
+  setNote(name==='publish'?'Опубликовано. Новые игроки видят эту редакцию в авторских сценариях. Уже начатые миры не изменились.':'Статус версии обновлён.');
   await refresh();
  })}
  async function importJson(event:ChangeEvent<HTMLInputElement>){
@@ -211,7 +211,7 @@ export default function AdminPanel({role,accountId,api}:Props){
  const hasUnsaved=editable&&(creating||selected?.title!==editor.title||(selected.graph&&JSON.stringify(selected.graph,null,2)!==editor.source));
  return <section className="panel st-admin" aria-label="Контентный кабинет">
   <div className="panel-heading"><div><p className="eyebrow">СЛУЖЕБНЫЙ РАЗДЕЛ</p><h2>Контентный кабинет</h2></div><span className="st-admin-pill">{roleLabel[currentRole]??role}</span></div>
-  <p>Здесь хранятся и проверяются версии сценариев. Публикация в кабинете <b>не меняет</b> активные игровые миры и учебный движок.</p>
+  <p>Здесь хранятся и проверяются версии сценариев. Новая редакция доступна для старта. Уже начатые миры <b>остаются на своей редакции</b>.</p>
   <div className="st-admin-tabs" role="group" aria-label="Разделы кабинета">
    {canContent&&<button type="button" className="secondary-button" onClick={()=>setView('content')} aria-pressed={view==='content'} disabled={pending}>Сценарии</button>}
    {canAnalytics&&<button type="button" className="secondary-button" onClick={()=>setView('analytics')} aria-pressed={view==='analytics'} disabled={pending}>Аналитика</button>}

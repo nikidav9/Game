@@ -1,5 +1,6 @@
 import {useId,useState,type CSSProperties} from 'react';
 import './scene.css';
+import CharacterPreview,{type CharacterLook} from './CharacterPreview';
 export type SceneTarget='owner'|'cash'|'visitors'|'computer'|'mentor'|'sign'|'map';
 type Profession='marketing'|'python'|'javascript'|'sql';
 type SceneProps={stage?:number;visitors?:number;onInteract?:(target:SceneTarget)=>void;reducedMotion?:boolean;muted?:boolean};
@@ -39,8 +40,10 @@ export function BrandMark({className=''}:{className?:string}){
 export function CatPortrait({className=''}:{className?:string}){
  return <img className={'st-cat-portrait '+className} src={asset('cat')} width="64" height="64" alt=""/>;
 }
-export function HeroPortrait({className='',variant=0}:{className?:string;variant?:number}){
- return <img className={'st-hero-portrait '+className} src={asset('hero')} width="76" height="76" alt="" style={{filter:variant?'hue-rotate('+((variant%4)*19)+'deg)':undefined}}/>;
+export function HeroPortrait({className='',variant=0,look,label}:{className?:string;variant?:number;look?:CharacterLook;label?:string}){
+ const mode=variant===1?'Искатель':variant===2?'Следопыт':'Путешественник';
+ if(look||variant)return <CharacterPreview look={{avatar:mode,...look}} label={label} className={'st-hero-portrait '+className}/>;
+ return <img className={'st-hero-portrait '+className} src={asset('hero')} width="76" height="76" alt={label??''}/>;
 }
 export default function Scene({stage=1,visitors=12,onInteract,reducedMotion=false}:SceneProps){
  const pattern=useId(),lights=useId();

@@ -53,7 +53,7 @@ test('HTTP + PostgreSQL: opt-in verification and private, expiring, one-use emai
   const submit=(path,input,options) => req('POST',path,{input,...options});
   const get=(path,cookie) => req('GET',path,{cookie});
   const capabilities=await get('/auth/capabilities');
-  assert.deepEqual(capabilities.data,{emailActions:true,verificationRequired:true});
+  assert.deepEqual(capabilities.data,{emailActions:true,verificationRequired:true,oauthProviders:[]});
   const email=scope+'-learner@example.com';
   const registered=await submit('/auth/register',{email,password:'first test passphrase'});
   assert.equal(registered.status,201);

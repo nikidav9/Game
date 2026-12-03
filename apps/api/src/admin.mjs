@@ -15,6 +15,10 @@ const key=(value)=>typeof value==='string'&&validId.test(value);
 const list=(value)=>Array.isArray(value)&&value.length<=200;
 const itemList=(value)=>list(value)&&value.every(key)&&new Set(value).size===value.length;
 const simple=(value, props)=>object(value)&&Object.keys(value).every(k=>props.includes(k));
+const scenarioEffectLimit=Object.freeze({budget:50000,trust:100,reputation:100});
+const validEffects=(value)=>simple(value,Object.keys(scenarioEffectLimit))&&Object.entries(value).every(([name,delta])=>
+  Number.isSafeInteger(delta)&&Math.abs(delta)<=scenarioEffectLimit[name]);
+
 const forbidden=()=>new Problem(403,'ADMIN_FORBIDDEN','Недостаточно прав для этого действия.');
 const invalid=(message,details={})=>new Problem(400,'INVALID_ADMIN_INPUT',message,details);
 const missing=()=>new Problem(404,'CONTENT_NOT_FOUND','Редакция не найдена.');
@@ -28,13 +32,16 @@ export function validateContentGraph(graph) {
   const nodes=new Map();
   const skills=new Map();
   for (const [i,node] of graph.nodes.entries()) {
-    if (!simple(node,['id','title','body','terminal','next','skills']) || !key(node.id) || !bounded(node.title,160) ||
+    if (!simple(node,['id','title','body','terminal','next','skills','effects']) || !key(node.id) || !bounded(node.title,160) ||
         own(node,'body')&&!(typeof node.body==='string'&&node.body.length<=5000) ||
         own(node,'terminal')&&typeof node.terminal!=='boolean' ||
         own(node,'next')&&!itemList(node.next) || own(node,'skills')&&!itemList(node.skills)) {
       issues.push('Некорректный сюжетный узел №'+(i+1)+'.');
     } else if (nodes.has(node.id)) issues.push('Повторяется узел: '+node.id+'.');
     else nodes.set(node.id,node);
+    if (own(node??{},'effects')&&!validEffects(node.effects)) {
+      issues.push('Эффекты сюжетного узла №'+(i+1)+' должны содержать только целые изменения budget (до ±50000), trust и reputation (до ±100).');
+    }
   }
   for (const [i,skill] of graph.skills.entries()) {
     if (!simple(skill,['id','title','requires']) || !key(skill.id) || !bounded(skill.title,160) ||
@@ -174,7 +181,22 @@ export function createAdmin(pool) {
             (SELECT count(*)::int FROM skilltools_worlds) AS "startedWorlds",
             (SELECT count(*)::int FROM skilltools_worlds WHERE state->>'status' IN ('complete','completed','won')) AS "completedWorlds"
         `);
-        return ok({days:30,...counts});
+        const {rows:[activity]}=await pool.query(`
+          SELECT count(DISTINCT user_id) FILTER (WHERE active_on=(now() AT TIME ZONE 'UTC')::date)::int AS dau,
+                 count(DISTINCT user_id) FILTER (WHERE active_on>=(now() AT TIME ZONE 'UTC')::date-6)::int AS wau,
+                 count(DISTINCT user_id)::int AS mau
+          FROM skilltools_activity_days WHERE active_on>=(now() AT TIME ZONE 'UTC')::date-29
+        `);
+        const {rows:retention}=await pool.query(`
+          WITH days(n) AS (VALUES(1),(7),(30)), today(d) AS (SELECT (now() AT TIME ZONE 'UTC')::date)
+          SELECT n AS day, count(u.id)::int AS mature,
+            count(a.user_id)::int AS returned
+          FROM days CROSS JOIN today
+          LEFT JOIN skilltools_users u ON (u.created_at AT TIME ZONE 'UTC')::date BETWEEN d-90 AND d-n
+          LEFT JOIN skilltools_activity_days a ON a.user_id=u.id AND a.active_on=(u.created_at AT TIME ZONE 'UTC')::date+n
+          GROUP BY n ORDER BY n
+        `);
+        return ok({days:30,...counts,...activity,retention:retention.map(x=>({...x,rate:x.mature?x.returned/x.mature:null}))});
       }
       if (method==='GET'&&path==='/admin/audit') {
         allow(await getRole(pool,user),['administrator']);

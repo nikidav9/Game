@@ -212,6 +212,6 @@ export default function AccountSecurity({ api, onSignedOut }: Props) {
       </form>}
       {note('delete')}
     </section>
-    <p>Вход через сторонние аккаунты и восстановление пароля по почте пока недоступны.</p>
+    <p>Настроенные способы входа и восстановления доступа показаны в окне входа.</p>
   </section>;
 }

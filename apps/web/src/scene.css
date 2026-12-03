@@ -27,3 +27,5 @@ button.st-map-node{cursor:pointer}
 .st-map-hero{position:absolute;bottom:2%;left:-6%;width:43%;height:auto;pointer-events:none;filter:drop-shadow(3px 4px #1a1637)}
 @media(max-width:600px){.st-world-map{min-height:250px;aspect-ratio:7/5}.st-map-path{inset:9% 5%;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(2,1fr)}.st-map-path::before{display:none}.st-map-hero{width:24%;left:0}.st-hotspot{width:clamp(36px,10.5%,44px);min-height:36px}.st-hotspot-cash{left:49%!important;top:48%!important}.st-hotspot-sign{top:23%!important}}
 @media(prefers-reduced-motion:reduce){.st-lamp,.st-patron,.st-cloud{animation:none}}
+.st-character-preview{display:inline-block;max-width:100%;height:auto;vertical-align:middle;background:transparent}
+.st-hero-portrait.st-avatar-large{width:112px;height:auto;max-width:36vw}

@@ -15,7 +15,7 @@
     "api": "npm start -w apps/api",
     "build": "npm run build -w apps/web",
     "check": "npm run check -w apps/web",
-    "test": "node --test tests/*.test.mjs packages/tech-tracks/index.test.mjs packages/tech-grade/javascript/*.test.mjs packages/tech-grade/sql/*.test.mjs packages/marketing-worlds/*.test.mjs"
+    "test": "node --test tests/*.test.mjs packages/tech-tracks/index.test.mjs packages/tech-grade/javascript/*.test.mjs packages/tech-grade/sql/*.test.mjs packages/marketing-worlds/*.test.mjs packages/published-worlds/*.test.mjs packages/learning/*.test.mjs"
   },
   "dependencies": {
     "acorn": "^8.19.0",

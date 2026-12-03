@@ -104,7 +104,8 @@ test('admin HTTP + PostgreSQL: least privilege, graph review, concurrency, immut
   assert.equal(day.status,200);
   assert.equal(day.payload.days,30);
   assert.ok(day.payload.registrations>=5);
-  assert.ok(Object.values(day.payload).every(Number.isInteger));
+  assert.ok([day.payload.dau,day.payload.wau,day.payload.mau].every(Number.isInteger));
+  assert.deepEqual(day.payload.retention.map(x=>x.day),[1,7,30]);
   assert.equal((await req('GET','/admin/audit',undefined,support)).status,403);
   const audit=await req('GET','/admin/audit',undefined,administrator);
   assert.equal(audit.status,200);

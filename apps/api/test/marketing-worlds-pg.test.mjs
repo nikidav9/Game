@@ -32,7 +32,7 @@ test('HTTP + PostgreSQL: five independent marketing-world routes with owner-only
   const cookie=(await req('/auth/register',{email:scope+'-learner@example.com',password:'marketing scenario account'})).cookie;
   const peer=(await req('/auth/register',{email:scope+'-other@example.com',password:'marketing scenario account'})).cookie;
   const create=(trackId,withCookie=cookie) => req('/worlds',{trackId,profile:{name:'Кира',profession:'marketing',campaign:trackId}},withCookie);
-  assert.deepEqual((await req('/auth/capabilities')).data,{emailActions:false,verificationRequired:false});
+  assert.deepEqual((await req('/auth/capabilities')).data,{emailActions:false,verificationRequired:false,oauthProviders:[]});
   assert.equal((await req('/auth/forgot-password',{email:scope+'-learner@example.com'})).status,202);
   assert.equal((await create('mobile-app')).data.code,'CAMPAIGN_LOCKED');
   assert.equal((await create('b2b')).status,403);

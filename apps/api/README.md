@@ -20,14 +20,36 @@ To turn on verification and password recovery, configure all three together:
 The server does not infer a mail link's host from requests. Verification links
 expire after 24 hours; password recovery after 30 minutes. Links use a frontend
 fragment so the token is not transmitted with ordinary page loads. Resetting a
-password revokes existing sessions. Never publish SMTP credentials or enable
-verbose SMTP protocol logs.
+password revokes existing sessions. Authenticated email change also requires
+the current password and a 30-minute link sent only to the proposed mailbox.
+Confirm it while signed in to the original account. It revokes all sessions
+and invalidates challenges for the old address, without reassigning linked
+provider identities. Never publish SMTP credentials or enable verbose SMTP logs.
 
 Mail dispatch is a short, bounded in-process queue; it is not a durable delivery
 service or proof of delivery. Use a real SMTP service and verify its sender
 configuration separately before requiring verification. Requesting email
 always returns a generic acknowledgement; clients should not claim a message
 was delivered. Tests use an injected stub sender and only a local test DB.
+
+## Optional Google and GitHub sign-in
+
+Leave the variables unset to disable provider sign-in. Configure each provider
+separately with both of its variables and the same exact `APP_ORIGIN` used by
+the frontend. Register the exact callback with the provider:
+
+| Provider | API settings | Callback (append to APP_ORIGIN) |
+| --- | --- | --- |
+| [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | `/api/v1/auth/oauth/google/callback` |
+| [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps) | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | `/api/v1/auth/oauth/github/callback` |
+
+A verified email may start a new account. It cannot add provider sign-in to an
+existing account by address alone; use the original sign-in method in that case.
+OAuth-only users do not have a known password. Configured email recovery can
+set one. Provider access tokens are used only for the identity request and are
+not persisted. Do not log request lines or query strings for provider callback
+routes at any edge or reverse proxy. Tests use local mocked OAuth providers and
+do not authorize real accounts.
 
 ## Grading
 

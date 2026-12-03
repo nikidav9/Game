@@ -1,6 +1,6 @@
 import { createToken } from './password.mjs';
 
-export const mailLifetimes = Object.freeze({verify:86400,reset:1800});
+export const mailLifetimes = Object.freeze({verify:86400,reset:1800,'change-email':1800});
 export function actionLink(origin,purpose,token) {
   const url = new URL(origin);
   if (!['http:','https:'].includes(url.protocol) || url.origin !== origin)
@@ -13,9 +13,10 @@ export function actionLink(origin,purpose,token) {
 
 function mailContent(origin,email,purpose,token) {
   const reset = purpose === 'reset';
-  const subject = reset ? 'SkillTools: восстановление доступа' : 'SkillTools: подтверждение почты';
-  const intent = reset ? 'установить новый пароль' : 'подтвердить адрес почты';
-  const lifetime = reset ? '30 минут' : '24 часа';
+  const change = purpose === 'change-email';
+  const subject = change ? 'SkillTools: смена адреса почты' : reset ? 'SkillTools: восстановление доступа' : 'SkillTools: подтверждение почты';
+  const intent = change ? 'подтвердить новый адрес почты' : reset ? 'установить новый пароль' : 'подтвердить адрес почты';
+  const lifetime = change || reset ? '30 минут' : '24 часа';
   return {to:email,subject,text:`Чтобы ${intent}, открой одноразовую ссылку:\n${actionLink(origin,purpose,token)}\n\nСсылка действует ${lifetime}. Если ты ничего не запрашивал, просто проигнорируй это письмо.`};
 }
 
@@ -28,8 +29,8 @@ export function createEmailActions({store,origin,send,log=console.error}) {
   let active=0, scheduled=false;
   async function deliver(task) {
     const {email,purpose}=task;
-    const token=createToken();
-    if (await store.issueEmailAction(email,purpose,token,mailLifetimes[purpose]))
+    const token=task.token ?? createToken();
+    if (purpose==='change-email' || await store.issueEmailAction(email,purpose,token,mailLifetimes[purpose]))
       await send(mailContent(origin,email,purpose,token));
   }
   function pump() {
@@ -55,6 +56,13 @@ export function createEmailActions({store,origin,send,log=console.error}) {
       const key=purpose+':'+email;
       if (!pending.has(key) && pending.size < 96) {
         pending.set(key,{email,purpose,running:false});
+        schedule();
+      }
+    },
+    requestChange(email,token) {
+      const key='change-email:'+token;
+      if (!pending.has(key) && pending.size < 96) {
+        pending.set(key,{email,token,purpose:'change-email',running:false});
         schedule();
       }
     },

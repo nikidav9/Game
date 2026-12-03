@@ -13,7 +13,7 @@ export function makePool(connectionString) {
 }
 
 export async function migrate(pool) {
-  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql'].map(name =>
+  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql'].map(name =>
     readFile(new URL('../migrations/' + name, import.meta.url), 'utf8')));
   const conn = await pool.connect();
   try {
@@ -46,6 +46,7 @@ function ensureReplay(previous, expectedVersion) {
   return previous.result;
 }
 const invalidMailToken = () => new Problem(400,'LINK_INVALID','Ссылка недействительна или устарела. Запроси новую.');
+const authRequired = () => new Problem(401,'AUTH_REQUIRED','Войди, чтобы продолжить.');
 const badPassword = () => new Problem(401,'BAD_CURRENT_PASSWORD','Текущий пароль неверен.');
 const missingSession = () => new Problem(404,'SESSION_NOT_FOUND','Сеанс не найден.');
 const conflict = () => new Problem(409, 'VERSION_CONFLICT', 'Мир уже изменился. Обнови данные и попробуй снова.');
@@ -86,6 +87,47 @@ export function postgresStore(pool) {
       if (result.rowCount !== 1)
         throw new Problem(401,'BAD_CREDENTIALS','Неверный адрес или пароль.');
     },
+    async createOAuthState(provider,state,browser,expiresAt) {
+      // Expired rows are only short-lived challenges, never provider credentials.
+      await pool.query('DELETE FROM skilltools_oauth_states WHERE expires_at<=now()');
+      await pool.query(`INSERT INTO skilltools_oauth_states(state_hash,browser_hash,provider,expires_at)
+        VALUES($1,$2,$3,$4)`,[tokenHash(state),tokenHash(browser),provider,expiresAt]);
+    },
+    async consumeOAuthState(provider,state,browser) {
+      const {rowCount}=await pool.query(`DELETE FROM skilltools_oauth_states
+        WHERE state_hash=$1 AND browser_hash=$2 AND provider=$3 AND expires_at>now()`,
+        [tokenHash(state),tokenHash(browser),provider]);
+      return rowCount===1;
+    },
+    async createOAuthSession(provider,{subject,email},token,expiry,passwordHash) {
+      const conn=await pool.connect();
+      try {
+        await conn.query('BEGIN');
+        const find=() => conn.query(`SELECT u.id,u.email FROM skilltools_oauth_identities i JOIN skilltools_users u ON u.id=i.user_id
+          WHERE i.provider=$1 AND i.subject=$2 FOR UPDATE OF u`,[provider,subject]);
+        let {rows:[account]}=await find();
+        if (!account) {
+          const inserted=await conn.query(`INSERT INTO skilltools_users(id,email,password_hash,email_verified_at)
+            VALUES($1,$2,$3,now()) ON CONFLICT(email) DO NOTHING RETURNING id,email`,[randomUUID(),email,passwordHash]);
+          account=inserted.rows[0];
+          if (account) {
+            await conn.query(`INSERT INTO skilltools_oauth_identities (provider,subject,user_id)
+              VALUES($1,$2,$3)`,[provider,subject,account.id]);
+          } else {
+            // A simultaneous callback can win insertion. Only bind by the exact
+            // provider identity; an email by itself never authorizes linking.
+            ({rows:[account]}=await find());
+          }
+        }
+        if (account) await conn.query(`INSERT INTO skilltools_sessions(token_hash,user_id,expires_at)
+          VALUES($1,$2,$3)`,[tokenHash(token),account.id,expiry]);
+        await conn.query('COMMIT');
+        return account ?? null;
+      } catch (error) {
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      } finally { conn.release(); }
+    },
     async userBySession(token) {
       const { rows } = await pool.query(`SELECT u.id,u.email,u.email_verified_at FROM skilltools_sessions s JOIN skilltools_users u ON u.id=s.user_id
          WHERE s.token_hash=$1 AND s.expires_at>now()`, [tokenHash(token)]);
@@ -113,6 +155,7 @@ export function postgresStore(pool) {
         const result = await conn.query(`UPDATE skilltools_users SET password_hash=$3
           WHERE id=$1 AND password_hash=$2`, [userId,observedHash,nextHash]);
         if (result.rowCount !== 1) throw badPassword();
+        await conn.query('DELETE FROM skilltools_email_changes WHERE user_id=$1',[userId]);
         await conn.query("DELETE FROM skilltools_email_actions WHERE user_id=$1 AND purpose='reset'",[userId]);
         await conn.query('DELETE FROM skilltools_sessions WHERE user_id=$1',[userId]);
         await conn.query('INSERT INTO skilltools_sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)',
@@ -171,6 +214,7 @@ export function postgresStore(pool) {
             WHERE id=$1`,[action.user_id]);
         } else {
           await conn.query('UPDATE skilltools_users SET password_hash=$2 WHERE id=$1',[action.user_id,passwordHash]);
+          await conn.query('DELETE FROM skilltools_email_changes WHERE user_id=$1',[action.user_id]);
           await conn.query('DELETE FROM skilltools_sessions WHERE user_id=$1',[action.user_id]);
         }
         await conn.query('COMMIT');
@@ -178,6 +222,70 @@ export function postgresStore(pool) {
         await conn.query('ROLLBACK').catch(() => {});
         throw error;
       } finally { conn.release(); }
+    },
+    async issueEmailChange(userId,newEmail,observedHash,sessionToken,token,lifetimeSeconds) {
+      const conn=await pool.connect();
+      try {
+        await conn.query('BEGIN');
+        const {rows:[account]}=await conn.query('SELECT email,password_hash FROM skilltools_users WHERE id=$1 FOR UPDATE',[userId]);
+        if (!account || account.password_hash!==observedHash) throw badPassword();
+        const active=await conn.query(`SELECT 1 FROM skilltools_sessions
+          WHERE user_id=$1 AND token_hash=$2 AND expires_at>clock_timestamp()`,[userId,tokenHash(sessionToken)]);
+        if (!active.rowCount) throw authRequired();
+        if (account.email===newEmail) throw new Problem(400,'EMAIL_UNCHANGED','Укажи новый адрес почты.');
+        // An occupied mailbox is intentionally indistinguishable from a queued
+        // change at the API boundary, to avoid disclosing other accounts.
+        const existing=await conn.query('SELECT 1 FROM skilltools_users WHERE email=$1',[newEmail]);
+        let issued=false;
+        if(!existing.rowCount) {
+          const result=await conn.query(`INSERT INTO skilltools_email_changes(user_id,new_email,token_hash,expires_at)
+            VALUES($1,$2,$3,now()+make_interval(secs=>$4))
+            ON CONFLICT(user_id) DO UPDATE SET new_email=excluded.new_email,
+              token_hash=excluded.token_hash,created_at=now(),expires_at=excluded.expires_at
+              WHERE skilltools_email_changes.created_at<=now()-interval '60 seconds'`,
+            [userId,newEmail,tokenHash(token),lifetimeSeconds]);
+          issued=result.rowCount===1;
+        }
+        await conn.query('COMMIT');
+        return issued;
+      } catch(error) {
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      } finally {conn.release();}
+    },
+    async confirmEmailChange(userId,sessionToken,token) {
+      const conn=await pool.connect();
+      let unavailable=false;
+      try {
+        await conn.query('BEGIN');
+        const account=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR UPDATE',[userId]);
+        if (!account.rowCount) throw authRequired();
+        const active=await conn.query(`SELECT 1 FROM skilltools_sessions
+          WHERE user_id=$1 AND token_hash=$2 AND expires_at>clock_timestamp()`,[userId,tokenHash(sessionToken)]);
+        if (!active.rowCount) throw authRequired();
+        const {rows:[change]}=await conn.query(`DELETE FROM skilltools_email_changes
+          WHERE user_id=$1 AND token_hash=$2 AND expires_at>clock_timestamp() RETURNING new_email`,[userId,tokenHash(token)]);
+        if (!change) throw invalidMailToken();
+        // Keep the link one-use even if another account won the email unique
+        // constraint after issuance. Never reassign an OAuth identity.
+        await conn.query('SAVEPOINT apply_email_change');
+        try {
+          await conn.query('UPDATE skilltools_users SET email=$2,email_verified_at=now() WHERE id=$1',[userId,change.new_email]);
+        } catch(error) {
+          if(error.code!=='23505'||error.constraint!=='skilltools_users_email_key')throw error;
+          await conn.query('ROLLBACK TO SAVEPOINT apply_email_change');
+          unavailable=true;
+        }
+        if(!unavailable) {
+          await conn.query('DELETE FROM skilltools_email_actions WHERE user_id=$1',[userId]);
+          await conn.query('DELETE FROM skilltools_sessions WHERE user_id=$1',[userId]);
+        }
+        await conn.query('COMMIT');
+      } catch(error) {
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      } finally {conn.release();}
+      if(unavailable)throw new Problem(409,'EMAIL_UNAVAILABLE','Не удалось сменить адрес. Укажи другой.');
     },
     async deleteAccount(userId, observedHash) {
       const result = await pool.query('DELETE FROM skilltools_users WHERE id=$1 AND password_hash=$2',[userId,observedHash]);

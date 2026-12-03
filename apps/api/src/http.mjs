@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { hashPassword, verifyPassword, createToken } from './password.mjs';
 import { Problem } from './problems.mjs';
+import { oauthStateAge } from './oauth.mjs';
+import { mailLifetimes } from './email-actions.mjs';
 import { createTechWorld, jobByTrack, isAltMarketing, requiresMarketingExperience, readTechDecision, prepareTechAdvance } from './tech.mjs';
 const prefix = '/api/v1';
 const cookieName = 'skilltools_session';
@@ -11,14 +13,21 @@ const invalid = (message) => new Problem(400, 'INVALID_INPUT', message);
 const unauthorized = () => new Problem(401, 'AUTH_REQUIRED', 'Войди, чтобы продолжить.');
 const notFound = () => new Problem(404, 'NOT_FOUND', 'Раздел не найден.');
 
-function sessionToken(req) {
-  const match = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='));
-  const token = match?.slice(cookieName.length + 1);
+function readCookieToken(req,name) {
+  const match = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(name + '='));
+  const token = match?.slice(name.length + 1);
   return token && /^[a-zA-Z0-9_-]{43}$/.test(token) ? token : null;
 }
 
+const sessionToken = req => readCookieToken(req,cookieName);
+const oauthCookieName = secure => secure ? '__Host-skilltools_oauth' : 'skilltools_oauth';
+function oauthCookie(res,token,secure) {
+  const path=secure ? '/' : '/api/v1/auth/oauth';
+  res.appendHeader('Set-Cookie', `${oauthCookieName(secure)}=${token}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${token ? oauthStateAge : 0}${secure ? '; Secure' : ''}`);
+}
+
 function cookie(res, token, secure) {
-  res.setHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? sessionAge : 0}${secure ? '; Secure' : ''}`);
+  res.appendHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? sessionAge : 0}${secure ? '; Secure' : ''}`);
 }
 
 function authorizeOrigin(req, configuredOrigin) {
@@ -101,19 +110,28 @@ function limiter({ maxRequests, windowMs, maxEntries = 10000 }) {
     if (++before.count > maxRequests) throw new Problem(429, 'RATE_LIMIT', 'Слишком много запросов. Попробуй позже.');
   };
 }
-export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
+export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, oauth, experience, verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
   if (!store || !engine) throw new Error('store and engine are required');
   if (appOrigin && new URL(appOrigin).origin !== appOrigin) throw new Error('APP_ORIGIN must be an origin with no trailing slash');
   if (secureCookies && !appOrigin?.startsWith('https://')) throw new Error('Production requires an HTTPS APP_ORIGIN');
   if (verificationRequired && !emailActions) throw new Error('Email verification requires complete SMTP settings');
   const limitEmail = limiter({ maxRequests: 20, windowMs: 60_000 });
   const limitToken = limiter({ maxRequests: 20, windowMs: 60_000 });
+  const limitOAuthStart = limiter({ maxRequests: 12, windowMs: 60_000 });
+  const limitOAuthCallback = limiter({ maxRequests: 30, windowMs: 60_000 });
   const limitAuth = limiter({ maxRequests: 15, windowMs: 60_000 });
   const limitAccount = limiter({ maxRequests: 10, windowMs: 60_000 });
   const limitWrites = limiter({ maxRequests: 60, windowMs: 60_000 });
   const limitSensitive = limiter({ maxRequests: 10, windowMs: 60_000 });
   const limitLabAttempts = limiter({ maxRequests: 15, windowMs: 60_000 });
   let activeGraders = 0;
+  const safeWorldResult=async (user,result)=>{
+    if (experience) {
+      await experience.activity(user.id).catch(()=>undefined);
+      return experience.sanitize(result);
+    }
+    return result;
+  };
   async function checkLab(userId, trackId, chapterId, source) {
     if (typeof gradeTech !== 'function')
       throw new Problem(503,'GRADER_UNAVAILABLE','Проверка кода недоступна. Попробуй чуть позже.');
@@ -141,11 +159,45 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
       if (method === 'GET' && path === prefix + '/health') return json(res, 200, { ok: true });
       if (!path.startsWith(prefix + '/')) throw notFound();
       const adminPath = path === prefix + '/admin' || path.startsWith(prefix + '/admin/');
-      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE' && !(adminPath && method === 'PATCH'))
+      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE' && !((adminPath || path === prefix + '/me/settings') && method === 'PATCH'))
         throw new Problem(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
       if (method !== 'GET') authorizeOrigin(req, appOrigin);
+      const relativePath = path.slice(prefix.length);
+      if (experience && method === 'GET') {
+        const answer = await experience.publicRoute({method,path:relativePath});
+        if (answer) {
+          if (relativePath.startsWith('/portfolio/public/')) res.setHeader('X-Robots-Tag','noindex, nofollow');
+          return json(res,answer.status,answer.data);
+        }
+      }
       if (method === 'GET' && path === prefix + '/auth/capabilities')
-        return json(res,200,{emailActions:Boolean(emailActions),verificationRequired});
+        return json(res,200,{emailActions:Boolean(emailActions),verificationRequired,oauthProviders:oauth?.providers ?? []});
+      const oauthRoute=path.slice(prefix.length).match(/^\/auth\/oauth\/(google|github)\/(start|callback)$/);
+      if (oauthRoute && oauth) {
+        const [,provider,action]=oauthRoute;
+        const ip=req.socket.remoteAddress ?? 'unknown';
+        if (!oauth.providers.includes(provider)) throw notFound();
+        if (method==='POST' && action==='start') {
+          limitOAuthStart(ip);
+          const started=await oauth.start(provider);
+          oauthCookie(res,started.browser,secureCookies);
+          return json(res,200,{authorizationUrl:started.authorizationUrl});
+        }
+        if (method==='GET' && action==='callback') {
+          res.setHeader('Referrer-Policy','no-referrer');
+          limitOAuthCallback(ip);
+          const browser=readCookieToken(req,oauthCookieName(secureCookies));
+          const result=await oauth.complete(provider,url.searchParams,browser);
+          if (result.consumed) oauthCookie(res,'',secureCookies);
+          if (result.token) {
+            const previous=sessionToken(req);
+            if (previous) await store.deleteSession(previous);
+            cookie(res,result.token,secureCookies);
+          }
+          res.setHeader('Location',oauth.landing(result.outcome));
+          return json(res,303);
+        }
+      }
       if (method === 'POST' && (path === prefix + '/auth/forgot-password' || path === prefix + '/auth/resend-verification')) {
         limitEmail(req.socket.remoteAddress ?? 'unknown');
         const email = validEmail((await body(req)).email);
@@ -190,6 +242,7 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
       const token = sessionToken(req);
       if (method === 'POST' && path === prefix + '/auth/logout') {
         if (token) await store.deleteSession(token);
+        if (oauth) oauthCookie(res,'',secureCookies);
         cookie(res, '', secureCookies);
         return json(res, 204);
       }
@@ -214,7 +267,33 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
       }
       if (method === 'POST' && path === prefix + '/me/export') {
         limitSensitive(user.id);
-        return json(res,200,await store.exportAccount(user.id));
+        const account=await store.exportAccount(user.id);
+        return json(res,200,experience ? {...experience.sanitize(account),...await experience.exported(user.id)} : account);
+      }
+      if (method === 'POST' && path === prefix + '/auth/change-email') {
+        limitSensitive(user.id);
+        if (typeof emailActions?.requestChange !== 'function')
+          throw new Problem(503,'EMAIL_ACTION_UNAVAILABLE','Отправка письма сейчас недоступна.');
+        const {currentPassword,newEmail:inputEmail}=await body(req);
+        assertPassword(currentPassword);
+        const newEmail=validEmail(inputEmail);
+        if(!newEmail)throw invalid('Введи корректный новый адрес почты.');
+        const knownUser=await store.userByEmail(user.email);
+        if(!await verifyPassword(currentPassword,knownUser?.password_hash)||knownUser?.id!==user.id)
+          throw new Problem(401,'BAD_CURRENT_PASSWORD','Текущий пароль неверен.');
+        const linkToken=createToken();
+        if(await store.issueEmailChange(user.id,newEmail,knownUser.password_hash,token,linkToken,mailLifetimes['change-email']))
+          emailActions.requestChange(newEmail,linkToken);
+        return json(res,202,{accepted:true});
+      }
+      if (method === 'POST' && path === prefix + '/auth/confirm-email-change') {
+        limitToken(req.socket.remoteAddress ?? 'unknown');
+        const {token:linkToken}=await body(req);
+        if(typeof linkToken!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(linkToken))throw invalidMailToken();
+        await store.confirmEmailChange(user.id,token,linkToken);
+        if(oauth)oauthCookie(res,'',secureCookies);
+        cookie(res,'',secureCookies);
+        return json(res,204);
       }
       if ((method === 'POST' && path === prefix + '/auth/change-password') || (method === 'DELETE' && path === prefix + '/me')) {
         limitSensitive(user.id);
@@ -239,18 +318,26 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         }
         return json(res,204);
       }
-      const relativePath = path.slice(prefix.length);
+      if (experience && (/^\/(?:learning|portfolio)(?:\/|$)/.test(relativePath) || ['/me/entitlements','/me/settings','/me/skills','/me/progress','/me/achievements'].includes(relativePath))) {
+        const answer=await experience.authRoute({user,method,path:relativePath,body:method==='POST'||method==='PATCH'?await body(req):{}});
+        if (!answer) throw notFound();
+        return json(res,answer.status,answer.data);
+      }
       const worldsPath = relativePath === '/worlds' || relativePath.startsWith('/worlds/');
       if (worldsPath && verificationRequired && !user.email_verified_at)
         throw new Problem(403,'EMAIL_NOT_VERIFIED','Подтверди почту, чтобы открыть свой игровой мир.');
       if (checkpoints && /^\/worlds\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/(?:snapshots|restore)$/i.test(relativePath)) {
         const answer = await checkpoints({user,method,path:relativePath,body:method === 'POST' ? await body(req) : {}});
         if (!answer) throw notFound();
-        return json(res,answer.status,answer.data);
+        return json(res,answer.status,experience ? experience.sanitize(answer.data) : answer.data);
       }
-      if (method === 'GET' && path === prefix + '/worlds') return json(res, 200, await store.listWorlds(user.id));
+      if (method === 'GET' && path === prefix + '/worlds') {
+        const worlds=await store.listWorlds(user.id);
+        return json(res,200,experience?experience.sanitize(worlds):worlds);
+      }
       if (method === 'POST' && path === prefix + '/worlds') {
-        const { profile: profileInput, trackId = 'marketing' } = await body(req);
+        const { profile: profileInput, trackId = 'marketing', revisionId } = await body(req);
+        if (trackId==='authored'&&experience) return json(res,201,await safeWorldResult(user,await experience.startAuthored(user.id,revisionId,profileInput)));
         if (typeof trackId !== 'string' || !Object.hasOwn(jobByTrack,trackId)) throw invalid('Профессия пока недоступна.');
         const profile = readProfile(profileInput, trackId);
         if (requiresMarketingExperience(trackId) && !await store.hasAdvancedMarketingEligibility(user.id))
@@ -261,12 +348,14 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
           const {createMarketingWorld} = await import('../../../packages/marketing-worlds/index.mjs');
           state = createMarketingWorld(trackId);
         } else state = createTechWorld(trackId);
-        return json(res, 201, await store.createWorld(user.id, profile, state));
+        return json(res,201,await safeWorldResult(user,await store.createWorld(user.id,profile,state)));
       }
       const worldRoute = path.slice(prefix.length).match(/^\/worlds\/([^/]+)(?:\/(state|advance))?$/);
       if (worldRoute && idRegex.test(worldRoute[1])) {
-        if (method === 'GET' && (!worldRoute[2] || worldRoute[2] === 'state'))
-          return json(res, 200, await store.getWorld(user.id, worldRoute[1]));
+        if (method === 'GET' && (!worldRoute[2] || worldRoute[2] === 'state')) {
+          const world=await store.getWorld(user.id,worldRoute[1]);
+          return json(res,200,experience?experience.sanitize(world):world);
+        }
         if (method === 'POST' && worldRoute[2] === 'advance') {
           const { expectedVersion, idempotencyKey, decision } = await body(req);
           if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion > 2147483646)
@@ -277,6 +366,10 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
           const worldId = worldRoute[1];
           const identified = await store.getWorld(user.id, worldId);
           const trackId = identified.state.trackId;
+          if(trackId==='authored'&&experience){
+            const evaluate=await experience.prepareAuthoredEvaluation(identified.state.revisionId,decision);
+            return json(res,200,await safeWorldResult(user,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,decision,evaluate)));
+          }
           if (trackId && isAltMarketing(trackId)) {
             const action = readTechDecision(decision);
             if (action.source !== undefined) throw invalid('Для этого эпизода требуется только рабочее решение.');
@@ -289,7 +382,7 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
                 throw error;
               }
             };
-            return json(res,200,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,action.receipt,evaluate));
+            return json(res,200,await safeWorldResult(user,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,action.receipt,evaluate)));
           }
           if (trackId && trackId !== 'marketing') {
             const action = readTechDecision(decision);
@@ -298,7 +391,7 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
             const next = await prepareTechAdvance(world.state, action, (...args) => checkLab(user.id, ...args));
             // The checked version cannot be overwritten by a concurrent turn.
             // Recheck the receipt and lock/commit only here, after the grader exits.
-            return json(res, 200, await store.advanceWorld(user.id, worldId, expectedVersion, idempotencyKey, action.receipt, () => next));
+            return json(res,200,await safeWorldResult(user,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,action.receipt,()=>next)));
           }
           const evaluate = (state, input) => {
             try { return engine.advanceWorld(state, input); }
@@ -308,7 +401,7 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
               throw err;
             }
           };
-          return json(res, 200, await store.advanceWorld(user.id, worldId, expectedVersion, idempotencyKey, decision, evaluate));
+          return json(res,200,await safeWorldResult(user,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,decision,evaluate)));
         }
       }
       throw notFound();
