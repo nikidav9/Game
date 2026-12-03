@@ -115,6 +115,7 @@ networks:
     ipam:
       config:
         - subnet: ${LIVE_EDGE_SUBNET:-172.31.219.0/28}
+          ip_range: ${LIVE_EDGE_DYNAMIC_RANGE:-172.31.219.8/29}
   data:
     internal: true
   grading:

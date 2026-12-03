@@ -48,6 +48,7 @@ cat > "$dir/env" <<ENV
 LIVE_DOMAIN=$domain
 TLS_DIR=$dir/tls
 LIVE_EDGE_SUBNET=172.31.$octet.0/28
+LIVE_EDGE_DYNAMIC_RANGE=172.31.$octet.8/29
 LIVE_EDGE_WEB_IP=172.31.$octet.2
 POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 32)
 POSTGRES_APP_PASSWORD=$(openssl rand -hex 32)
@@ -85,6 +86,26 @@ assert.equal(port.target,8443);
 assert.equal(port.host_ip,'127.0.0.1');
 assert.ok(port.published===undefined||String(port.published)==='0');
 assert.equal(web.networks.edge.ipv4_address,api.environment.TRUSTED_EDGE_IP);
+const edgeAddress=web.networks.edge.ipv4_address;
+const ipam=data.networks.edge.ipam.config[0];
+function ip(value){
+  const octets=value.split('.').map(Number);
+  assert.ok(octets.length===4&&octets.every(x=>Number.isInteger(x)&&x>=0&&x<=255));
+  return octets.reduce((n,x)=>n*256+x,0);
+}
+function range(cidr){
+  const [addr,len]=cidr.split('/');
+  const size=2**(32-Number(len)), start=ip(addr);
+  assert.ok(start%size===0);
+  return [start,start+size-1];
+}
+const [subnetFirst,subnetLast]=range(ipam.subnet);
+const [poolFirst,poolLast]=range(ipam.ip_range);
+assert.ok(poolFirst>subnetFirst&&poolLast<=subnetLast);
+assert.ok(ip(edgeAddress)>subnetFirst&&ip(edgeAddress)<subnetLast);
+assert.ok(ip(edgeAddress)<poolFirst||ip(edgeAddress)>poolLast,
+  'Nginx static IP must be excluded from the dynamic allocation pool');
+
 assert.ok(data.networks.grading.internal&&data.networks.data.internal);
 assert.deepEqual(Object.keys(runner.networks),['grading']);
 assert.deepEqual(Object.keys(db.networks),['data']);

@@ -37,6 +37,27 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
   const user={cookie:learner.cookie}, stranger={cookie:peer.cookie}, operator={cookie:staff.cookie}, overseer={cookie:admin.cookie};
   await pool.query("UPDATE skilltools_users SET role='support' WHERE id=$1",[staff.data.id]);
   await pool.query("UPDATE skilltools_users SET role='administrator' WHERE id=$1",[admin.data.id]);
+
+  // Staff sees a shared queue. Other API files use the same test database and
+  // can create or resolve their own cases while this test is running.
+  async function walkInbox(status,visit) {
+    const cursors=new Set();
+    let cursor;
+    for(let pageNumber=1;pageNumber<=100;pageNumber++) {
+      const params=new URLSearchParams({status});
+      if(cursor)params.set('cursor',cursor);
+      const page=await req('GET','/support/inbox?'+params,operator);
+      assert.equal(page.status,200);
+      assert.ok(page.data.cases.length<=50);
+      assert.ok(page.data.cases.every(row=>row.status===status));
+      if(visit(page.data,pageNumber)||page.data.nextCursor===null)return;
+      cursor=page.data.nextCursor;
+      assert.match(cursor,/^[a-zA-Z0-9_-]+$/);
+      assert.ok(!cursors.has(cursor),'inbox cursor advances');
+      cursors.add(cursor);
+    }
+    assert.fail('inbox exceeded the test pagination bound');
+  }
   assert.equal((await req('GET','/support/cases')).status,401);
   assert.equal((await req('GET','/support/inbox',user)).status,403);
   assert.equal((await req('POST','/support/cases',{...user,from:'https://foreign.example',input:{subject:'Нельзя',message:'Запрос'}})).status,403);
@@ -61,7 +82,7 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
   assert.equal((await req('POST',own+'/replies',{...stranger,input:{message:'Чужое'}})).status,404);
   assert.equal((await req('GET',own,operator)).status,404);
   assert.equal((await req('GET',inbox,user)).status,403);
-  assert.equal((await req('GET','/support/inbox?status=resolved',operator)).data.cases.length,0);
+  await walkInbox('resolved',({cases})=>{assert.ok(!cases.some(row=>row.id===ticket.id));});
   assert.deepEqual((await req('GET',inbox,overseer)).data.ownerId,learner.data.id);
   const detail=(await req('GET',inbox,operator)).data;
   assert.equal(detail.messages[0].actorId,learner.data.id);
@@ -89,7 +110,13 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
 
   const status=await req('PATCH',inbox+'/status',{...overseer,input:{status:'resolved',idempotencyKey:randomUUID()}});
   assert.equal(status.data.status,'resolved');
-  assert.equal((await req('GET','/support/inbox?status=resolved',operator)).data.cases.length,1);
+  let resolved;
+  await walkInbox('resolved',({cases})=>{
+    resolved=cases.find(row=>row.id===ticket.id);
+    return Boolean(resolved);
+  });
+  assert.equal(resolved?.ownerId,learner.data.id);
+  assert.equal(resolved?.status,'resolved');
   const next=(await req('GET','/notifications',user)).data;
   assert.equal(next.notifications.length,1);
   assert.equal(next.unreadCount,1);
@@ -122,15 +149,29 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
   assert.equal((await req('GET','/me',stranger)).status,200);
 
   // The canned queue exceeds a single staff page. Composite order and cursor retain every row.
-  await pool.query(`INSERT INTO skilltools_support_cases(id,owner_id,subject,updated_at)
-    SELECT gen_random_uuid(),$1,'Pagination fixture',date_trunc('second',now()) FROM generate_series(1,53)`,[peer.data.id]);
-  const page1=(await req('GET','/support/inbox?status=open',operator)).data;
-  assert.equal(page1.cases.length,50);
-  assert.match(page1.nextCursor,/^[a-zA-Z0-9_-]+$/);
-  const page2=(await req('GET','/support/inbox?status=open&cursor='+page1.nextCursor,operator)).data;
-  assert.equal(page2.cases.length,3);
-  assert.equal(page2.nextCursor,null);
-  assert.equal(new Set([...page1.cases,...page2.cases].map(c=>c.id)).size,53);
+  const {rows:fixtures}=await pool.query(`INSERT INTO skilltools_support_cases(id,owner_id,subject,updated_at)
+    SELECT gen_random_uuid(),$1,'Pagination fixture',date_trunc('second',now()) FROM generate_series(1,53)
+    RETURNING id`,[peer.data.id]);
+  const fixtureIds=new Set(fixtures.map(row=>row.id));
+  const observed=new Set();
+  let finalPage;
+  await walkInbox('open',(page,pageNumber)=>{
+    if(pageNumber===1) {
+      assert.equal(page.cases.length,50);
+      assert.match(page.nextCursor,/^[a-zA-Z0-9_-]+$/);
+    }
+    for(const row of page.cases) {
+      if(!fixtureIds.has(row.id))continue;
+      assert.equal(row.ownerId,peer.data.id);
+      assert.ok(!observed.has(row.id),'fixture case cannot repeat across pages');
+      observed.add(row.id);
+    }
+    finalPage=pageNumber;
+    return observed.size===fixtureIds.size;
+  });
+  assert.ok(finalPage>=2);
+  assert.equal(fixtureIds.size,53);
+  assert.deepEqual([...observed],fixtures.map(row=>row.id).sort().reverse());
   await pool.query("UPDATE skilltools_users SET role='user' WHERE id=$1",[staff.data.id]);
   assert.equal((await req('GET','/support/inbox',operator)).status,403);
 });
