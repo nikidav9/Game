@@ -50,6 +50,7 @@ services:
       PORT: 3000
       DATABASE_URL: postgresql://skilltools_app:${POSTGRES_APP_PASSWORD}@db:5432/skilltools
       APP_ORIGIN: https://${LIVE_DOMAIN:?Set the exact public hostname, without scheme or port}
+      TRUSTED_EDGE_IP: ${LIVE_EDGE_WEB_IP:-172.31.219.2}
       GRADER_URL: http://runner:3100
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
@@ -70,7 +71,7 @@ services:
       runner:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/internal/readiness',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -88,7 +89,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [edge]
+    networks:
+      edge:
+        ipv4_address: ${LIVE_EDGE_WEB_IP:-172.31.219.2}
     read_only: true
     security_opt: [no-new-privileges:true]
     tmpfs:
@@ -108,7 +111,10 @@ services:
       timeout: 4s
       retries: 5
 networks:
-  edge: {}
+  edge:
+    ipam:
+      config:
+        - subnet: ${LIVE_EDGE_SUBNET:-172.31.219.0/28}
   data:
     internal: true
   grading:

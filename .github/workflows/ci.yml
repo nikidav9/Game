@@ -56,3 +56,4 @@ jobs:
             sleep 0.3
           done
           node tests/tech-campaign-http.mjs
+          node tests/specialty-campaign-http.mjs

@@ -196,7 +196,27 @@ export function createAdmin(pool) {
           LEFT JOIN skilltools_activity_days a ON a.user_id=u.id AND a.active_on=(u.created_at AT TIME ZONE 'UTC')::date+n
           GROUP BY n ORDER BY n
         `);
-        return ok({days:30,...counts,...activity,retention:retention.map(x=>({...x,rate:x.mature?x.returned/x.mature:null}))});
+        const {rows:byTrack}=await pool.query(`
+          SELECT COALESCE(state->>'trackId','marketing') AS track,
+            count(*)::int AS started,
+            count(*) FILTER (WHERE COALESCE(state->>'period',state->>'week','0') ~ '^[1-9][0-9]*$')::int AS "firstTurn",
+            count(*) FILTER (WHERE state->>'status' IN ('complete','completed','won'))::int AS completed
+          FROM skilltools_worlds WHERE created_at>=now()-interval '30 days'
+          GROUP BY 1 ORDER BY started DESC,track LIMIT 30
+        `);
+        const {rows:byChapter}=await pool.query(`
+          SELECT COALESCE(state->>'trackId','marketing') AS track,COALESCE(state->>'chapter','1') AS chapter,count(*)::int AS active
+          FROM skilltools_worlds WHERE state->>'status'='active' AND updated_at>=now()-interval '30 days'
+          GROUP BY 1,2 ORDER BY track,chapter LIMIT 120
+        `);
+        const {rows:[education]}=await pool.query(`
+          SELECT
+            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days') AS practiceAttempts,
+            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days' AND result->'grade'->>'passed'='true') AS passedPractice,
+            (SELECT count(*)::int FROM skilltools_entitlements WHERE resource='pro-preview' AND (expires_at IS NULL OR expires_at>now())) AS activeFreePro
+        `);
+        return ok({days:30,...counts,...activity,...education,byTrack,byChapter,
+          retention:retention.map(x=>({...x,rate:x.mature?x.returned/x.mature:null}))});
       }
       if (method==='GET'&&path==='/admin/audit') {
         allow(await getRole(pool,user),['administrator']);

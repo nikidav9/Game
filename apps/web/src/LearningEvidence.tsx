@@ -1,7 +1,8 @@
 import {chapters as marketingChapters} from '../../../content/marketing.mjs';
 import {techTracks} from '../../../content/tech-tracks.mjs';
 import {marketingWorlds} from '../../../content/marketing-worlds.mjs';
-const allTracks={...techTracks,...marketingWorlds};
+import {specialtyWorlds} from '../../../content/specialty-worlds.mjs';
+const allTracks={...techTracks,...marketingWorlds,...specialtyWorlds};
 const m=(x:unknown):Record<string,unknown>=>x!==null&&typeof x==='object'&&!Array.isArray(x)?x as Record<string,unknown>:{};
 const asNumber=(v:unknown)=>typeof v==='number'&&Number.isInteger(v)?v:undefined;
 const cafeSkills=[['Сегментация','Позиционирование'],['CTR','CPA'],['ROAS','ROMI','Точка безубыточности'],['CAC','LTV','Удержание'],['A/B-тестирование','Конкурентный анализ'],['Прогнозирование','Планирование']];

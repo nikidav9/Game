@@ -11,9 +11,9 @@ root="$(cd -- "$here/../.." && pwd)"
 cd -- "$root"
 test -f apps/web/dist/index.html
 d="$(mktemp -d /tmp/skilltools-live-check.XXXXXX)"
-p="" a="" n=""
+p="" a="" n="" q=""
 cleanup() {
-  for pid in "$n" "$a"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
+  for pid in "$n" "$a" "$q"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
   if [[ -n "$p" ]]; then
     LD_LIBRARY_PATH="$PG_SERVER_LIB" "$PG_SERVER_BIN/pg_ctl" -D "$d/data" -w -m fast stop >/dev/null 2>&1 || true
   fi
@@ -22,9 +22,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-read -r dbport apiport httpport httpsport < <(node --input-type=module - <<'JS'
+read -r dbport apiport httpport httpsport runnerport < <(node --input-type=module - <<'JS'
 import {createServer} from 'node:net'; import {once} from 'node:events';
-const servers=await Promise.all(Array.from({length:4},async()=>{const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');return s;}));
+const servers=await Promise.all(Array.from({length:5},async()=>{const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');return s;}));
 console.log(servers.map(s=>s.address().port).join(' '));
 for(const s of servers)s.close();
 JS
@@ -45,7 +45,9 @@ unset PGHOST PGPORT PGPASSWORD secret_admin
 domain=skilltools-loopback.test
 origin="https://$domain:$httpsport"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$domain" -addext "subjectAltName=DNS:$domain" -keyout "$d/key.pem" -out "$d/cert.pem" >"$d/openssl.log" 2>&1
+env -i PATH="$PATH" HOME="$d" RUNNER_HOST=127.0.0.1 RUNNER_PORT="$runnerport" node apps/code-runner/index.mjs >"$d/runner.log" 2>&1 & q=$!
 env -i PATH="$PATH" HOME="$d" NODE_ENV=production AUTO_MIGRATE=1 HOST=127.0.0.1 PORT="$apiport" APP_ORIGIN="$origin" \
+  TRUSTED_EDGE_IP=127.0.0.1 GRADER_URL="http://127.0.0.1:$runnerport" \
   DATABASE_URL="postgresql://skilltools_app:$secret_app@127.0.0.1:$dbport/skilltools" node apps/api/src/index.mjs >"$d/api.log" 2>&1 & a=$!
 unset secret_app
 sed -e "s/\${LIVE_DOMAIN}/$domain/g" \
@@ -107,3 +109,48 @@ done
 ! grep -qE 'private-marker|state-marker|/oauth/(google|github)/callback' "$d/access.log"
 ! grep -qE 'private-marker|state-marker' "$d/error.log"
 echo "PASS: real loopback nginx TLS, fixed HTTPS redirect, stripped plaintext API, HSTS/CSP, strict Origin, Secure/HttpOnly cookie, DB user without superuser and OAuth callback log exclusion."
+
+for path in internal/readiness internal/metrics; do
+  status="$(local_curl -o /dev/null -w '%{http_code}' -H 'X-SkillTools-Client-IP: 127.0.0.1' "$origin/api/v1/$path")"
+  test "$status" = 404
+done
+readiness="http://127.0.0.1:$apiport/api/v1/internal/readiness"
+metrics="http://127.0.0.1:$apiport/api/v1/internal/metrics"
+# The socket peer is non-operator even if a forwarding header claims loopback.
+status="$(curl --noproxy '*' -sS --interface 127.0.0.2 -o /dev/null -w '%{http_code}' -H 'X-SkillTools-Client-IP: 127.0.0.1' "$readiness")"
+test "$status" = 404
+curl --noproxy '*' -fsS "$readiness" > "$d/readiness.json"
+node --input-type=module - "$d/readiness.json" <<'JS'
+import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs';
+const r=JSON.parse(readFileSync(process.argv[2],'utf8'));
+assert.equal(r.ok,true);
+for(const dependency of ['database','runner']) {
+  assert.equal(r.dependencies[dependency].ok,true);
+  assert.ok(r.dependencies[dependency].ms>=0&&r.dependencies[dependency].ms<1000);
+}
+JS
+curl --noproxy '*' -fsS "$metrics" > "$d/metrics.txt"
+grep -q 'skilltools_http_requests_total{scope="auth",status_class="2xx"} 1' "$d/metrics.txt"
+! grep -Eq 'loopback-proof|secret|private-marker|example.test' "$d/metrics.txt"
+
+# Each malformed request reaches the limiter but creates no account.
+# Changing the inbound headers cannot alter nginx's actual client socket IP.
+for i in $(seq 1 14); do
+  status="$(local_curl -o /dev/null -w '%{http_code}' -H "Origin: $origin" \
+    -H 'content-type: application/json' -H "X-SkillTools-Client-IP: 192.0.2.$i" -H "X-Forwarded-For: 192.0.2.$i" \
+    --data '{}' "$origin/api/v1/auth/register")"
+  test "$status" = 400
+done
+status="$(local_curl -o /dev/null -w '%{http_code}' -H "Origin: $origin" -H 'content-type: application/json' \
+  -H 'X-SkillTools-Client-IP: 192.0.2.50' --data '{}' "$origin/api/v1/auth/register")"
+test "$status" = 429
+status="$(local_curl --interface 127.0.0.2 -o /dev/null -w '%{http_code}' -H "Origin: $origin" \
+  -H 'content-type: application/json' -H 'X-SkillTools-Client-IP: 127.0.0.1' --data '{}' "$origin/api/v1/auth/register")"
+test "$status" = 400
+
+kill "$q"; wait "$q" || true; q=""
+sleep 1.1
+status="$(curl --noproxy '*' -sS -o "$d/runner-down.json" -w '%{http_code}' "$readiness")"
+test "$status" = 503
+grep -q '"runner":{"ok":false' "$d/runner-down.json"
+echo "PASS: one client is rate-limited despite spoofed headers; second real client remains independent. Operator endpoints blocked at edge; local metrics and bounded readiness validated with live PostgreSQL and runner loss."

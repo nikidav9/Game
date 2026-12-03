@@ -13,10 +13,10 @@ const KEY=/^[A-Za-z0-9._:-]{8,128}$/;
 const SLUG=/^[A-Za-z0-9_-]{32}$/;
 const publishedCatalog='/campaigns/published';
 const proPlans=Object.freeze([
-  {id:'free',name:'Бесплатно',available:true,features:['Стартовые профессии','Все девять стандартных кампаний','Редактор кода и сохранение','Справочник и практика']},
+  {id:'free',name:'Бесплатно',available:true,features:['Стартовые профессии','Все стандартные кампании','Редактор кода и сохранение','Справочник и практика']},
   {id:'pro',name:'Pro: бесплатный доступ',available:true,features:['Три дополнительные мастерские','12 продвинутых этапов','Проверка решений и сохранение прогресса']},
 ]);
-const trackNames=Object.freeze({marketing:'Кофейня «Зерно»',python:'Python',javascript:'JavaScript',sql:'Аналитика SQL',agency:'Рекламное агентство','online-school':'Онлайн-школа',store:'Интернет-магазин','mobile-app':'Мобильное приложение',b2b:'B2B',authored:'Авторский сценарий'});
+const trackNames=Object.freeze({marketing:'Кофейня «Зерно»',python:'Python',javascript:'JavaScript',sql:'Аналитика SQL',agency:'Рекламное агентство','online-school':'Онлайн-школа',store:'Интернет-магазин','mobile-app':'Мобильное приложение',b2b:'B2B',uxui:'UX/UI-дизайн',devops:'DevOps','product-manager':'Product Manager',founder:'Предпринимательство',security:'Защита систем',authored:'Авторский сценарий'});
 const found=(x)=>({status:200,data:x});
 const invalid=(text)=>new Problem(400,'EXPERIENCE_INPUT',text);
 const missing=()=>new Problem(404,'EXPERIENCE_NOT_FOUND','Запись не найдена.');

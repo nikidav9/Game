@@ -51,6 +51,22 @@ not persisted. Do not log request lines or query strings for provider callback
 routes at any edge or reverse proxy. Tests use local mocked OAuth providers and
 do not authorize real accounts.
 
+## Private support and in-app notifications
+
+Player support is under `/api/v1/support/cases`; the staff inbox is
+`/api/v1/support/inbox` and is limited to the Support and Administrator roles.
+Replies and status changes are stored in the account's private conversation,
+not sent over email or any external service. Subjects are limited to 120
+characters and messages to 2,000. Treat them as plain text in any client. Staff
+receive only the case content and account IDs needed for the inbox, never
+separate account email, password or session fields.
+
+`/api/v1/notifications` and its preferences and read routes are account scoped.
+A case's latest unread update replaces its previous notification. Players may
+disable future support notifications without closing any of their cases.
+Their case history and preferences are part of the account export. Deletion
+removes their cases, messages and notifications with foreign-key cascades.
+
 ## Grading
 
 A deployed instance can set `GRADER_URL` to the internal hostname of the separate

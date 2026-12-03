@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { techTracks } from '../../../content/tech-tracks.mjs';
 import { marketingWorlds } from '../../../content/marketing-worlds.mjs';
+import { specialtyWorlds } from '../../../content/specialty-worlds.mjs';
 import { createTechWorld, advanceTechWorld } from '../../../packages/tech-tracks/index.mjs';
 import { Problem } from './problems.mjs';
 
 export { createTechWorld };
 export const jobByTrack = Object.freeze({marketing:'cafe', python:'startup', javascript:'web-studio', sql:'analytics',
-  ...Object.fromEntries(Object.keys(marketingWorlds).map(id => [id,id]))});
+  ...Object.fromEntries([...Object.keys(marketingWorlds),...Object.keys(specialtyWorlds)].map(id => [id,id]))});
 export const isAltMarketing = (id) => Object.hasOwn(marketingWorlds,id);
+export const isSpecialty = (id) => Object.hasOwn(specialtyWorlds,id);
 export const requiresMarketingExperience = (id) => id === 'mobile-app' || id === 'b2b';
 const gradedLab = new Set(['code','dom_task','sql_query']);
 const selectableLab = new Set(['decision','table_analysis']);

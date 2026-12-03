@@ -4,16 +4,18 @@ import { chapters, district, glossary, branchHints } from '../../../content/mark
 import { professions, jobs } from '../../../content/catalog.mjs';
 import { techTracks } from '../../../content/tech-tracks.mjs';
 import { marketingWorlds } from '../../../content/marketing-worlds.mjs';
+import { specialtyWorlds } from '../../../content/specialty-worlds.mjs';
 import type { Grade, TechDecision, TechState, TrackId, TrackDefinition } from './TechWorld';
 import type { AuthoredCampaign, AuthoredState } from './AuthoredWorld';
 import CampaignCheckpoints from './CampaignCheckpoints';
 import OfflineTurns, {queueOfflineTurn} from './OfflineTurns';
 import OfflinePractice from './OfflinePractice';
+import OfflineWorldPack from './OfflineWorldPack';
 
-const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds};
+const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds,...specialtyWorlds};
 const advancedJobs=new Set(['mobile-app','b2b']);
 const initialTrackByJob:Record<string,string>={cafe:'marketing',startup:'python','web-studio':'javascript',analytics:'sql'};
-const trackForJob=(id:string)=>initialTrackByJob[id]??id;
+const trackForJob=(job:{id:string;professionId:string})=>initialTrackByJob[job.id]??(Object.hasOwn(specialtyWorlds,job.professionId)?job.professionId:job.id);
 const jobAvailable=(job:{id:string;available:boolean})=>job.available||Object.hasOwn(marketingWorlds,job.id);
 const TechWorld = lazy(()=>import('./TechWorld'));
 const AuthoredWorld = lazy(()=>import('./AuthoredWorld'));
@@ -27,6 +29,7 @@ const PublishedPortfolio = lazy(()=>import('./PublishedPortfolio'));
 const PublicPortfolio = lazy(()=>import('./PublishedPortfolio').then(m=>({default:m.PublicPortfolio})));
 const PlanPanel = lazy(()=>import('./PlanPanel'));
 const ProWorkshops = lazy(()=>import('./ProWorkshops'));
+const SupportPanel = lazy(()=>import('./SupportPanel'));
 const staffRoles=['content_editor','reviewer','support','administrator'] as const;
 type StaffRole=(typeof staffRoles)[number];
 const isStaff=(role:unknown):role is StaffRole=>staffRoles.some(r=>role===r);
@@ -66,14 +69,14 @@ const campaignRevisionId=(c:AuthoredCampaign)=>c.revisionId??c.id;
 const technicalPages=['world','tasks','projects','skills','achievements'] as const;
 type TechnicalPage=(typeof technicalPages)[number];
 const isTechnicalPage=(screen:Screen):screen is TechnicalPage=>technicalPages.some(p=>p===screen);
-type Screen = 'world' | 'tasks' | 'professions' | 'community' | 'library' | 'profile' | 'skills' | 'projects' | 'achievements' | 'pro' | 'settings';
+type Screen = 'world' | 'tasks' | 'professions' | 'community' | 'library' | 'profile' | 'support' | 'skills' | 'projects' | 'achievements' | 'pro' | 'settings';
 type Dialog = 'owner' | 'mentor' | 'district' | 'finances' | 'audience' | 'sign' | 'ads' | 'auth' | 'email';
 type Decision = { audience: string; channel: string; offer: string; budget: number; retention: string; strategy: string };
 const nextDecision = {audience:'students',channel:'social',offer:'combo',budget:4500,retention:'none',strategy:'balanced'};
 const avatarDefault = {name:'',hair:'Короткая',hairColor:'Каштановые',clothing:'Фиолетовый',avatar:'Путешественник',appearance:'Смуглая',goal:'Испытать профессию',level:'Начинающий'};
 const nav: [Screen, string, string][] = [
   ['world','⌂','Мой мир'], ['tasks','⚔','Рабочие задачи'], ['professions','✦','Карта профессий'],
-  ['community','▣','Авторские сценарии'], ['projects','◇','Мои проекты'], ['skills','▥','Навыки'], ['achievements','♛','Достижения'], ['library','▤','Справочник']
+  ['community','▣','Авторские сценарии'], ['projects','◇','Мои проекты'], ['skills','▥','Навыки'], ['achievements','♛','Достижения'], ['library','▤','Справочник'], ['support','?','Поддержка']
 ];
 const lessons = chapters.map(c=>({...c, note:c.subtitle, owner:c.brief, lesson:c.theory}));
 const professionIcons: Record<string,string> = { marketing:'▥',python:'Py',javascript:'JS',sql:'SQL' };
@@ -370,7 +373,7 @@ export default function App() {
       const data=getUser(await api<Account|{user:Account}>('/me'));
       const list=canPlay(data)?getWorlds(await api<World[]|{worlds:World[]}>('/worlds')):[];
       setUser(data); setWorlds(list);setWorldId(list[0]?.id); setModal(emailMode==='change-email'&&emailToken?'email':null);
-      setScreen(!canPlay(data)?'profile':screen==='pro'?'pro':selectedAuthored?'community':list.length?'world':'professions');
+      setScreen(!canPlay(data)?'profile':screen==='pro'?'pro':screen==='support'?'support':selectedAuthored?'community':list.length?'world':'professions');
     } catch(e) {setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
   function handleSignedOut(){
@@ -433,7 +436,7 @@ export default function App() {
     if(user&&!canPlay(user)){go('profile');return;}
     actionBusy.current=true;setPosting(true);setFailure('');
     try {
-      const created = getWorld(await api<World|{world:World}>('/worlds','POST',{trackId:trackForJob(selectedJob.id),profile:{...avatar,profession:selectedJob.professionId,campaign:selectedJob.id}}));
+      const created = getWorld(await api<World|{world:World}>('/worlds','POST',{trackId:trackForJob(selectedJob),profile:{...avatar,profession:selectedJob.professionId,campaign:selectedJob.id}}));
       setWorlds(ws=>[created,...ws.filter(w=>w.id!==created.id)]);setWorldId(created.id);go('world');if(isCafeWorld(created))open('owner');
     } catch(e){setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
@@ -569,7 +572,7 @@ export default function App() {
                 </div>
               </>}
             </section>
-            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo/></Suspense>}<OfflinePractice/></>}
+            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo/></Suspense>}<OfflinePractice/><OfflineWorldPack/></>}
             {latest && <section className="panel results"><div className="panel-heading"><h2>Итоги недели {latest.week}</h2></div><p>{latest.feedback}</p>{latest.visualChanges && <p>{latest.visualChanges}</p>}{latest.competitiveEvent && <p>{latest.competitiveEvent}</p>}{latest.branch in branchHints && <p>{branchHints[latest.branch as keyof typeof branchHints]}</p>}<MetricGrid report={latest} simple/><button className="secondary-button" onClick={()=>open('finances')}>Полный финансовый отчёт</button></section>}
             {state?.forecast && <section className="panel"><h2>Прогноз на 12 недель</h2><p>Ожидаемая прибыль: <strong>{money(state.forecast.totalProfit)}</strong>. Убыточных недель: <strong>{state.forecast.badWeeks}</strong>. Риск: <strong>{({high:'высокий',medium:'средний',low:'низкий'} as Record<string,string>)[state.forecast.risk]}</strong>.</p><details><summary>План по неделям</summary><div className="table-scroll"><table><thead><tr><th>Неделя</th><th>Визиты</th><th>Реклама</th><th>Прибыль</th></tr></thead><tbody>{state.forecast.weeks.map(w=><tr key={w.week}><th scope="row">{w.week}</th><td>{number(w.visits)}</td><td>{money(w.marketing)}</td><td>{money(w.profit)}</td></tr>)}</tbody></table></div></details></section>}
             {world && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ТЕКУЩАЯ ГЛАВА</p><h2>{lesson.title}</h2></div></div><p>{worldClosed ? state?.status==='won' ? 'Кампания завершена успешно.' : 'Кампания завершена. Итоги доступны в проектах.' : lesson.owner}</p>{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Открыть рекламный кабинет</button>}</section>}
@@ -600,8 +603,8 @@ export default function App() {
                 <label className="form-field">Поиск профессии<input type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Например, маркетолог"/></label>
                 <label className="form-field">Направление<select value={area} onChange={e=>setArea(e.target.value)}>{['Все направления',...new Set(professions.map(p=>p.category))].map(a=><option key={a}>{a}</option>)}</select></label>
               </div>
-              <label><input type="checkbox" checked={showPlanned} onChange={e=>setShowPlanned(e.target.checked)}/> Показывать все запланированные направления</label>
-              <div className="catalog-grid">{professions.filter((p,i)=>(i<4||showPlanned||query.trim()||area!=='Все направления')&&(area==='Все направления'||area===p.category) && (p.title+' '+p.summary+' '+p.skills.join(' ')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim())).map(p=>
+              <label><input type="checkbox" checked={showPlanned} onChange={e=>setShowPlanned(e.target.checked)}/> Показывать также запланированные направления</label>
+              <div className="catalog-grid">{professions.filter((p,i)=>(p.available||i<4||showPlanned||query.trim()||area!=='Все направления')&&(area==='Все направления'||area===p.category) && (p.title+' '+p.summary+' '+p.skills.join(' ')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim())).map(p=>
                 <article className="job-card" key={p.id}><div className="job-icon" aria-hidden="true">{professionIcons[p.id]||'◇'}</div><h2>{p.title}</h2><p>{p.summary}</p><p><strong>Навыки:</strong> {p.skills.join(', ')}</p><p><strong>Мир:</strong> {p.world}</p><p>{p.difficulty} · {p.requirements}</p><p>{p.example}</p>{jobs.some(j=>j.professionId===p.id) ? <button className={p.available?'gold-button':'secondary-button'} onClick={()=>{setProfession(p.id);setJob(null);}}>{p.available?'Выбрать профессию':'Посмотреть будущие вакансии'}</button> : <p>Запланировано</p>}</article>)}</div>
             </>}
             {worlds.length>0&&<div className="panel"><h2>Сохранённые миры</h2>{worlds.map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{titleOf(w)} · {w.profile?.name ?? 'Герой'} · {periodOf(w)}</button>)}</div>}
@@ -621,15 +624,18 @@ export default function App() {
           {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user}/><ProWorkshops key={'pro:'+(user?.id??'guest')} api={api} signedIn={!!user} onPlans={()=>go('pro')}/></Suspense>}
           {world&&user&&(screen==='tasks'||screen==='projects')&&<CampaignCheckpoints<World> key={world.id} worldId={world.id} api={api} onRestored={next=>acceptRestored(next,user.id)}/>}
           {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSynced={next=>acceptSynced(next,user.id)}/>}
+          {user&&world&&(screen==='world'||screen==='projects')&&<OfflineWorldPack key={user.id+':'+world.id} world={world}/>}
           {screen==='projects' && <Suspense fallback={null}><PortfolioExport worlds={worlds}/>{user&&<PublishedPortfolio key={user.id} api={api} worlds={worlds}/>}</Suspense>}
           {screen==='projects' && !techWorld && !authoredWorld && <section className="panel"><h1>Учебные проекты</h1><p>Здесь собраны решения и результаты в выбранном мире. Это учебный опыт.</p>{state?.history?.length ? state.history.map(r=><details key={r.week}><summary>Неделя {r.week} · {r.title}</summary><p>{r.feedback}</p><MetricGrid report={r}/></details>) : <p>Первый отчёт появится после игровой недели.</p>}</section>}
           {screen==='achievements' && !techWorld && !authoredWorld && <section className="panel"><h1>Достижения</h1><dl className="status-grid"><div><dt>☕ Первая неделя</dt><dd>{state?.week?'Открыто':'Заверши первую неделю'}</dd></div><div><dt>✦ Кофейня растёт</dt><dd>{(state?.stage??0)>1?'Открыто':'Достигни второй стадии кофейни'}</dd></div><div><dt>♛ Дело пошло</dt><dd>{state?.status==='won'?'Открыто':'Успешно заверши кампанию'}</dd></div></dl></section>}
-          {screen==='profile' && <section className="panel"><h1>Профиль</h1>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
+          {screen==='profile' && <section className="panel"><h1>Профиль</h1><p><button className="secondary-button" onClick={()=>go('support')}>Поддержка и уведомления</button></p>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
           {screen==='profile'&&user&&<Suspense fallback={null}><AccountSecurity key={user.id} api={api} onSignedOut={handleSignedOut}/></Suspense>}
+          {screen==='support'&&<Suspense fallback={<p aria-busy="true">Загружаем поддержку…</p>}><SupportPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')}/></Suspense>}
           {screen==='pro' && <section className="panel"><p className="eyebrow">ПРОФЕССИОНАЛЬНЫЕ МАСТЕРСКИЕ</p><h1>SkillTools Pro</h1><p>Мастерские открываются бесплатно. Начальные кампании работают так же, как раньше.</p><button className="gold-button" onClick={()=>go('professions')}>Открыть доступные кампании</button></section>}
           {screen==='pro'&&<Suspense fallback={null}><PlanPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')} onPractice={()=>go('skills')}/></Suspense>}
           {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звук подтверждённого хода</label></div><p>{user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
+          {screen==='settings'&&user&&staff?.accountId===user.id&&['support','administrator'].includes(staff.role)&&<Suspense fallback={<p aria-busy="true">Загружаем входящие обращения…</p>}><SupportPanel key={'staff:'+user.id} api={api} signedIn mode="staff"/></Suspense>}
         </>}
       </main>
       <aside className="status-panel" aria-label="Статистика мира">

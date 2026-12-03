@@ -1,4 +1,4 @@
-const labels:Record<string,string>={marketing:'Маркетинг',python:'Python',javascript:'JavaScript',sql:'Аналитика SQL',agency:'Рекламное агентство','online-school':'Онлайн-школа',store:'Интернет-магазин','mobile-app':'Мобильное приложение',b2b:'B2B'};
+const labels:Record<string,string>={marketing:'Маркетинг',python:'Python',javascript:'JavaScript',sql:'Аналитика SQL',agency:'Рекламное агентство','online-school':'Онлайн-школа',store:'Интернет-магазин','mobile-app':'Мобильное приложение',b2b:'B2B',uxui:'UX/UI-дизайн',devops:'DevOps','product-manager':'Product Manager',founder:'Предпринимательство',security:'Защита систем'};
 const record=(o:unknown):Record<string,unknown>=>o!==null&&typeof o==='object'&&!Array.isArray(o)?o as Record<string,unknown>:{};
 const line=(o:unknown)=>typeof o==='string'?o.replace(/[\x00-\x1f\x7f]+/g,' ').slice(0,550):'';
 export function createPortfolio(worlds:unknown[]) {

@@ -1,24 +1,28 @@
 import {lazy,Suspense,useRef,useState,type FormEvent,type ReactNode,type Ref} from 'react';
 import {techTracks,techDatasets} from '../../../content/tech-tracks.mjs';
 import {marketingWorlds} from '../../../content/marketing-worlds.mjs';
+import {specialtyWorlds} from '../../../content/specialty-worlds.mjs';
 import TechScene,{type TechSceneTarget} from './TechScene';
 import MarketingScene from './MarketingScene';
+import SpecialtyScene from './SpecialtyScene';
 import {useCampaignDraft} from './campaign-drafts';
 
 const Editor=lazy(()=>import('./TechEditor'));
 type OriginalTrackId=keyof typeof techTracks;
 type MarketingTrackId=keyof typeof marketingWorlds;
-export type TrackId=OriginalTrackId|MarketingTrackId;
+type SpecialtyTrackId=keyof typeof specialtyWorlds;
+export type TrackId=OriginalTrackId|MarketingTrackId|SpecialtyTrackId;
 type TrackChoice={id:string;label:string;explanation:string};
-type TrackLab={kind:string;language?:string;starter?:string;prompt?:string;examples?:{input?:unknown;expected:unknown}[]};
+type TrackLab={kind:string;language?:string;starter?:string;prompt?:string;examples?:{input?:unknown;expected:unknown}[];table?:{columns:string[];rows:string[][]}};
 type TrackChapter={id:string;title:string;npc:string;brief:string;skills:string[];lesson:string;lab:TrackLab;choices:TrackChoice[]};
 export type TrackDefinition={title:string;job:string;company:string;period:string;target:string;metricLabels?:Record<string,string>;chapters:TrackChapter[]};
-const tracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds};
+const tracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds,...specialtyWorlds};
 const isMarketing=(id:TrackId):id is MarketingTrackId=>Object.hasOwn(marketingWorlds,id);
+const isSpecialty=(id:TrackId):id is SpecialtyTrackId=>Object.hasOwn(specialtyWorlds,id);
 export type TechDecision={optionId:string;source?:string};
 export type Grade={passed:boolean;message:string;preview?:unknown};
-export type TechReport={period:number;chapter:number|string;choice:string;feedback:string;outcome:string;metrics:Record<string,unknown>;grade?:Grade};
-export type TechState={trackId:TrackId;period:number;chapter:number;status:string;metrics:Record<string,unknown>;history:TechReport[]};
+export type TechReport={period:number;chapter:number|string;choice:string;feedback:string;outcome:string;metrics:Record<string,unknown>;grade?:Grade; ending?:string|null};
+export type TechState={trackId:TrackId;period:number;chapter:number;status:string;metrics:Record<string,unknown>;history:TechReport[];ending?:string|null;crisis?:boolean};
 export type TechWorldRecord={id:string;version:number;state:TechState;profile?:{name:string}};
 type TechPage='world'|'tasks'|'projects'|'skills'|'achievements';
 const number=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -50,8 +54,9 @@ function textValue(v:unknown): string {
 }
 function metricValue(key:string,v:unknown,label=''){
   if(typeof v==='number'){
+    if(label.endsWith(', %'))return number.format(v)+'%';
     if(label.includes('₽')||['revenue','contribution'].includes(key))return money.format(v);
-    if(key.includes('Conversion')||['coverage','leadToPayment','checkoutRate','activationRate','d1','d7','d30','churn','winRate'].includes(key))return number.format(v*100)+'%';
+    if(key.includes('Conversion')||['coverage','leadToPayment','checkoutRate','activationRate','d1','d7','d30','churn','winRate','availability','errorRate','changeFailureRate','managedCoverage','strongAuthCoverage'].includes(key))return number.format(v*100)+'%';
     if(['roas','categoryRoas'].includes(key))return number.format(v)+'×';
     if(key.endsWith('Ms'))return number.format(v)+' мс';
     if(['trust','satisfaction','confidence'].includes(key))return number.format(v)+'/100';
@@ -63,8 +68,8 @@ function metricValue(key:string,v:unknown,label=''){
   return textValue(v);
 }
 export function TechMetrics({metrics,trackId}:{metrics:Record<string,unknown>;trackId?:TrackId}){
-  const mapping=trackId&&isMarketing(trackId)?marketingWorlds[trackId].metricLabels as Record<string,string>:labels;
-  return <dl className="metric-grid">{Object.entries(metrics).filter(([k])=>Object.hasOwn(mapping,k)).map(([k,v])=><div key={k}><dt>{mapping[k].replace(/, ₽$/,'')}</dt><dd>{metricValue(k,v,mapping[k])}</dd></div>)}</dl>;
+  const mapping=(trackId&&tracks[trackId].metricLabels)||labels;
+  return <dl className="metric-grid">{Object.entries(metrics).filter(([k])=>Object.hasOwn(mapping,k)).map(([k,v])=><div key={k}><dt>{mapping[k].replace(/, (?:₽|%|мс)$/,'')}</dt><dd>{metricValue(k,v,mapping[k])}</dd></div>)}</dl>;
 }
 function DataTable({rows,caption}:{rows:Record<string,unknown>[];caption?:string}){
   if(!rows.length)return <p>Нет строк.</p>;
@@ -93,8 +98,10 @@ function Preview({data}:{data:unknown}){
   const output=Object.entries(preview).filter(([,v])=>v==null||['number','string','boolean'].includes(typeof v)).slice(0,12);
   return output.length?<dl className="metric-grid">{output.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{textValue(v)}</dd></div>)}</dl>:null;
 }
-function Dataset({trackId,metrics}:{trackId:TrackId;metrics:Record<string,unknown>}){
-  if(isMarketing(trackId))return <><p>Учебные данные сценария. Показатели пересчитываются только после принятого решения.</p><TechMetrics metrics={metrics} trackId={trackId}/></>;
+function Dataset({trackId,metrics,table}:{trackId:TrackId;metrics:Record<string,unknown>;table?:TrackLab['table']}){
+  if(isMarketing(trackId)||isSpecialty(trackId))return <><p>Учебные данные сценария. Показатели пересчитываются только после принятого решения.</p>
+    {table&&<div className="table-scroll"><table><caption>Исходные данные эпизода</caption><thead><tr>{table.columns.map((column,i)=><th key={i} scope="col">{column}</th>)}</tr></thead><tbody>{table.rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{textValue(cell)}</td>)}</tr>)}</tbody></table></div>}
+    <TechMetrics metrics={metrics} trackId={trackId}/></>;
   if(trackId==='python')return <><p>События заказов (повторы сохранены): <code>{techDatasets.python.orderEvents.join(', ')}</code></p><p>Замеры времени до улучшений: {techDatasets.python.baselineMs.join(', ')} мс.</p></>;
   if(trackId==='javascript')return <><DataTable rows={techDatasets.javascript.sessions} caption="Сеансы и заказы по устройствам"/><DataTable rows={techDatasets.javascript.stock} caption="Учебные остатки"/></>;
   return <>{Object.entries(techDatasets.sql).map(([table,rows])=><details key={table} open={table==='orders'}><summary><code>{table}</code> · {rows.length} строк</summary><DataTable rows={rows}/></details>)}</>;
@@ -111,7 +118,7 @@ function Section({title,children,sectionRef}:{title:string;children:ReactNode;se
 type Props={world:TechWorldRecord;page:TechPage;posting:boolean;motion:boolean;grade?:Grade;advance:(decision:TechDecision)=>Promise<boolean>;onBrowse:()=>void};
 export default function TechWorld({world,page,posting,motion,grade,advance,onBrowse}:Props){
   const {state}=world, {trackId}=state;
-  const track=tracks[trackId], ui=isMarketing(trackId)?{icon:'▥',area:'МАРКЕТИНГ',subtitle:track.title,theme:trackId}:trackLabels[trackId];
+  const track=tracks[trackId], ui=isMarketing(trackId)?{icon:'▥',area:'МАРКЕТИНГ',subtitle:track.title,theme:trackId}:isSpecialty(trackId)?{icon:'✦',area:'ПРОФЕССИОНАЛЬНЫЙ МИР',subtitle:track.title,theme:trackId}:trackLabels[trackId];
   const unit=track.chapters[state.chapter-1];
   const lab=unit?.lab;
   const [source,setSource,clearDraft]=useCampaignDraft(unit&&lab?.starter!==undefined?`${world.id}:${unit.id}`:'',lab?.starter??'');
@@ -140,18 +147,18 @@ export default function TechWorld({world,page,posting,motion,grade,advance,onBro
   return <>
     <section className="panel world-hero" data-tech={ui.theme}><div className="panel-heading"><div><p className="eyebrow">{ui.icon} · {ui.area}</p><h1>{page==='tasks'?'Рабочие задачи':track.company}</h1></div><span className="week-badge">{track.period} {state.period}</span></div>
       <p>{track.job} · {ui.subtitle}</p><p>{track.target}</p>
-      {page==='world'&&<div className="scene-wrap">{isMarketing(trackId)?<MarketingScene campaign={trackId} metrics={state.metrics} onInteract={openScene} reducedMotion={!motion}/>:<TechScene profession={trackId} metrics={state.metrics} onInteract={openScene} reducedMotion={!motion}/>}</div>}
+      {page==='world'&&<div className="scene-wrap">{isMarketing(trackId)?<MarketingScene campaign={trackId} metrics={state.metrics} onInteract={openScene} reducedMotion={!motion}/>:isSpecialty(trackId)?<SpecialtyScene campaign={trackId} metrics={state.metrics} onInteract={openScene} reducedMotion={!motion}/>:<TechScene profession={trackId} metrics={state.metrics} onInteract={openScene} reducedMotion={!motion}/>}</div>}
       <TechMetrics metrics={state.metrics} trackId={trackId}/>
     </section>
     {latest&&<Section title={finished?'Итоги кампании':`Итоги: ${track.period.toLowerCase()} ${latest.period}`}>
-      <p className="eyebrow">{decisions[latest.outcome]??'Рабочий результат'}</p><p>{latest.feedback}</p>
+      <p className="eyebrow">{decisions[latest.outcome]??'Рабочий результат'}</p><p>{latest.feedback}</p>{!finished&&state.crisis&&<p className="notice">Сейчас требуется восстановление показателей. Проверь данные перед следующим ходом.</p>}
       {latest.grade&&<><p><strong>{latest.grade.message}</strong></p><Preview data={latest.grade.preview}/></>}
       {finished&&<button className="gold-button" onClick={onBrowse}>Открыть карту профессий</button>}
     </Section>}
     {!finished && unit && <Section title={unit.title} sectionRef={briefRef}>
       <p className="eyebrow">ГЛАВА {state.chapter} ИЗ {track.chapters.length} · {unit.npc}</p><p>{unit.brief}</p>
       <details ref={theoryRef} open={showTheory} onToggle={e=>setShowTheory(e.currentTarget.open)}><summary>Совет наставника</summary><p>{unit.lesson}</p><p><strong>Навыки:</strong> {unit.skills.join(', ')}</p></details>
-      <details ref={dataRef} open={showData} onToggle={e=>setShowData(e.currentTarget.open)}><summary>Учебные данные</summary><Dataset trackId={trackId} metrics={state.metrics}/></details>
+      <details ref={dataRef} open={showData} onToggle={e=>setShowData(e.currentTarget.open)}><summary>Учебные данные</summary><Dataset trackId={trackId} metrics={state.metrics} table={lab?.table}/></details>
       <form onSubmit={submit}>
         {needSource && lab?.language ? <>
           <h3>Практика: {lab.language==='html'?'HTML':lab.language==='sql'?'SQL':lab.language==='python'?'Python':'JavaScript'}</h3>

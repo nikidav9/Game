@@ -47,7 +47,7 @@ export default function PlanPanel({api,signedIn,onSignIn,onPractice}:Props){
   return <section className="panel" aria-label="Бесплатный доступ к мастерским Pro">
     <h2>Бесплатный доступ к Pro</h2>
     <p>Открой продвинутые профессиональные мастерские для этого аккаунта. Оплаты, подписки и банковской карты не требуется.</p>
-    <p>Все девять стандартных кампаний остаются бесплатными. Продвинутые стандартные вакансии по-прежнему открываются за учебные навыки.</p>
+    <p>Все стандартные кампании остаются бесплатными. Продвинутые стандартные вакансии по-прежнему открываются за учебные навыки.</p>
     {catalog?.plans?.length ? <div className="catalog-grid">{catalog.plans.map(plan=><article className="job-card" key={plan.id}><h3>{plan.id==='pro'?'Мастерские Pro':plan.name}</h3><ul>{plan.features.map(feature=><li key={feature}>{feature}</li>)}</ul></article>)}</div>:null}
     {error&&<p role="alert" className="notice">{error}</p>}
     {feedback&&<p role="status" className="feedback">{feedback}</p>}

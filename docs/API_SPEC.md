@@ -31,6 +31,12 @@
 | GET/POST | /portfolio | список ссылок или явная публикация выбранных миров |
 | GET | /portfolio/public/:slug | обезличенная сводка по непросматриваемой из каталога ссылке |
 | DELETE | /portfolio/:id | отзыв своей ссылки |
+| GET/POST | /support/cases | список своих обращений или создание |
+| GET/POST | /support/cases/:id и /replies | своё обращение и ответы |
+| GET | /support/inbox, /support/inbox/:id | только поддержка и администратор |
+| POST/PATCH | /support/inbox/:id/replies и /status | внутренний ответ или статус |
+| GET/PATCH | /notifications и /notifications/preferences | свои уведомления и настройка |
+| POST | /notifications/:id/read, /notifications/read-all | отметки прочтения |
 | GET | /worlds, /worlds/:id | сессия и владение |
 | POST | /worlds | profile, trackId (по умолчанию marketing) |
 | POST | /worlds/:id/advance | decision, expectedVersion, idempotencyKey |

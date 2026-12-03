@@ -1,3 +1,5 @@
+import {specialtyWorlds} from './specialty-worlds.mjs';
+
 /** All positions are fictional exercises, never outward-facing job ads. */
 export const professions = [
   { id: 'marketing', title: 'Интернет-маркетолог', category: 'Маркетинг', summary: 'Развивай кофейню через исследование спроса, рекламу и удержание.', skills: ['Сегментация', 'Рекламная воронка', 'Юнит-экономика', 'Удержание'], difficulty: 'Начальный', requirements: 'Не требуется', example: 'Выбрать аудиторию и бюджет первой кампании.', world: 'Кофейня «Зерно»', available: true },
@@ -72,7 +74,11 @@ const futureProfessions = {
 for (const [category, rows] of Object.entries(futureProfessions)) {
   for (const [id, title, labels] of rows) {
     const skills = labels.split(';');
-    professions.push({ id, title, category, summary: 'Запланированное направление. Кампания пока недоступна.', skills, difficulty: 'Не определена', requirements: 'Пока не объявлены', example: 'Задания появятся с кампанией.', world: 'Будущий мир', available: false });
+    if(Object.hasOwn(specialtyWorlds,id)){
+      const world=specialtyWorlds[id];
+      professions.push({ id,title:world.title,category,summary:world.target,skills,
+        difficulty:'Средний',requirements:'Решения объясняются в учебном брифе',example:world.chapters[0].lab.prompt,world:world.company,available:true });
+    }else professions.push({ id,title,category,summary:'Запланированное направление. Кампания пока недоступна.',skills,difficulty:'Не определена',requirements:'Пока не объявлены',example:'Задания появятся с кампанией.',world:'Будущий мир',available:false });
   }
 }
 const job = j => ({ educational: true, available: false, ...j });
@@ -87,3 +93,10 @@ export const jobs = [
   job({ id: 'web-studio', professionId: 'javascript', title: 'Начинающий JavaScript-разработчик', company: 'Студия «Маяк»', world: 'Веб-студия', description: 'Студия разрабатывает сайт для клиента.', state: 'У клиента есть каталог, но нет работающей формы заказа.', problem: 'Развить сайт до интерактивного магазина.', tasks: ['Сверстать страницу', 'Реализовать заказ', 'Добавить валидацию'], skills: professions[2].skills, difficulty: 'Начальный', requirements: 'Не требуется', available: true }),
   job({ id: 'analytics', professionId: 'sql', title: 'Начинающий аналитик SQL', company: 'Компания «Вектор»', world: 'Компания в кризисе', description: 'Розничной компании нужно восстановить прибыль.', state: 'Убыток растёт, хотя число заказов не падает.', problem: 'Найти, какие товары и возвраты влияют на результат.', tasks: ['Проверить данные', 'Написать запросы', 'Предложить решение по ассортименту'], skills: professions[3].skills, difficulty: 'Начальный', requirements: 'Не требуется', available: true }),
 ];
+
+for(const [id,world] of Object.entries(specialtyWorlds)) {
+  jobs.push(job({id,professionId:id,title:world.job,company:world.company,world:world.company,
+    description:world.target,state:world.chapters[0].brief,problem:world.chapters[0].lab.prompt,
+    tasks:world.chapters.map(c=>c.title),skills:[...new Set(world.chapters.flatMap(c=>c.skills))].slice(0,8),
+    difficulty:'Средний',requirements:'Сценарий учебный, предварительный экзамен не требуется',available:true}));
+}
