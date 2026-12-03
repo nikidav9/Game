@@ -1,0 +1,20 @@
+{
+  "name": "skilltools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "npm run dev -w apps/web",
+    "api": "npm start -w apps/api",
+    "build": "npm run build -w apps/web",
+    "check": "npm run check -w apps/web",
+    "test": "node --test tests/*.test.mjs packages/tech-tracks/index.test.mjs"
+  }
+}
