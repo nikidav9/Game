@@ -1,2 +1,71 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><meta name="theme-color" content="#101426"/><meta name="description" content="Осваивай профессии. Создавай свой мир."/><link rel="icon" href="/art/skilltools-icon.svg"/><link rel="manifest" href="/manifest.webmanifest"/><title>SkillTools — Осваивай профессии. Создавай свой мир.</title></head><body><div id="root"></div><noscript>Для игры необходимо включить JavaScript.</noscript><script type="module" src="/src/main.tsx"></script></body></html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="theme-color" content="#101426"/>
+  <meta name="description" content="Осваивай профессии. Создавай свой мир."/>
+  <link rel="icon" href="/art/skilltools-icon.svg"/>
+  <link rel="manifest" href="/manifest.webmanifest"/>
+  <link rel="preload" href="/art/brand-horizontal.svg" as="image"/>
+  <title>SkillTools — Осваивай профессии. Создавай свой мир.</title>
+  <style>
+    body:has(.st-boot) { margin: 0; background: #101426; }
+    .st-boot {
+      box-sizing: border-box;
+      display: grid;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: 1.25rem;
+      place-items: center;
+      background: #101426;
+      color: #f4f1e8;
+      font: 1rem/1.5 system-ui, sans-serif;
+      text-align: center;
+    }
+    .st-boot__panel {
+      box-sizing: border-box;
+      width: min(100%, 28rem);
+      padding: 1.5rem;
+      background: #181d35;
+      border: 2px solid #ffbf47;
+      box-shadow: 0 0 0 4px #202540, 0 0 0 5px #424b70, 0 1rem 2rem #0a0c1a;
+    }
+    .st-boot__brand { display: block; width: min(100%, 15rem); height: auto; margin: 0 auto .75rem; }
+    .st-boot__title { margin: 0; font-size: 1.125rem; color: #ffbf47; }
+    .st-boot__hint { margin: 0; color: #a7adc5; font-size: .875rem; }
+    .st-boot__rune {
+      width: .5rem;
+      height: .5rem;
+      margin: .9rem auto;
+      background: #ffbf47;
+      box-shadow: -1rem 0 #8b5cf6, 1rem 0 #8b5cf6;
+      animation: st-boot-light .8s steps(2, end) 4 alternate;
+    }
+    @keyframes st-boot-light { to { opacity: .46; transform: translateY(-2px); } }
+    @media (prefers-reduced-motion: reduce) { .st-boot__rune { animation: none; } }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <main class="st-boot" id="st-boot-loading">
+      <div class="st-boot__panel">
+        <img class="st-boot__brand" width="211" height="46" src="/art/brand-horizontal.svg" alt="SkillTools"/>
+        <p class="st-boot__title" role="status">Открываем гильдию</p>
+        <div class="st-boot__rune" aria-hidden="true"></div>
+        <p class="st-boot__hint">Если игра не откроется, проверь подключение и обнови страницу.</p>
+      </div>
+    </main>
+  </div>
+  <noscript>
+    <style>#st-boot-loading { display:none; }</style>
+    <main class="st-boot">
+      <div class="st-boot__panel">
+        <h1 class="st-boot__title">SkillTools</h1>
+        <p>Включи JavaScript в браузере и обнови страницу, чтобы открыть игру.</p>
+      </div>
+    </main>
+  </noscript>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

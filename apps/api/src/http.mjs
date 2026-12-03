@@ -174,7 +174,8 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
       if (!path.startsWith(prefix + '/')) throw notFound();
       const adminPath = path === prefix + '/admin' || path.startsWith(prefix + '/admin/');
       const supportPatch=path===prefix+'/notifications/preferences'||/^\/support\/inbox\/[^/]+\/status$/.test(path.slice(prefix.length));
-      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE' && !((adminPath || path === prefix + '/me/settings' || supportPatch) && method === 'PATCH'))
+      const worldPausePatch=/^\/worlds\/[^/]+\/pause$/.test(path.slice(prefix.length));
+      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE' && !((adminPath || path === prefix + '/me/settings' || supportPatch || worldPausePatch) && method === 'PATCH'))
         throw new Problem(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
       if (method !== 'GET') authorizeOrigin(req, appOrigin);
       const relativePath = path.slice(prefix.length);
@@ -391,10 +392,19 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         } else state = createTechWorld(trackId);
         return json(res,201,await safeWorldResult(user,await store.createWorld(user.id,profile,state)));
       }
-      const worldRoute = path.slice(prefix.length).match(/^\/worlds\/([^/]+)(?:\/(state|advance))?$/);
+      const worldRoute = path.slice(prefix.length).match(/^\/worlds\/([^/]+)(?:\/(state|advance|pause))?$/);
       if (worldRoute && idRegex.test(worldRoute[1])) {
         if (method === 'GET' && (!worldRoute[2] || worldRoute[2] === 'state')) {
           const world=await store.getWorld(user.id,worldRoute[1]);
+          return json(res,200,experience?experience.sanitize(world):world);
+        }
+        if (method === 'PATCH' && worldRoute[2] === 'pause') {
+          const input=await body(req);
+          const {paused,expectedVersion}=input;
+          if(Object.keys(input).some(key=>key!=='paused'&&key!=='expectedVersion')||typeof paused!=='boolean'
+            ||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||expectedVersion>2147483646)
+            throw invalid('Укажи новое состояние паузы и актуальную версию мира.');
+          const world=await store.setWorldPaused(user.id,worldRoute[1],expectedVersion,paused);
           return json(res,200,experience?experience.sanitize(world):world);
         }
         if (method === 'POST' && worldRoute[2] === 'advance') {

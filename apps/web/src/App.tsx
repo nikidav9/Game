@@ -11,8 +11,10 @@ import type { AuthoredCampaign, AuthoredState } from './AuthoredWorld';
 import CampaignCheckpoints from './CampaignCheckpoints';
 import OfflineTurns, {queueOfflineTurn} from './OfflineTurns';
 import OfflinePractice from './OfflinePractice';
+import OfflineCafeCampaign from './OfflineCafeCampaign';
 import OfflineWorldPack from './OfflineWorldPack';
 import {CAFE_TRIAL_KEY,readCafeTrial,keepCafeTrial,forgetCafeTrial,type CafeTrial,type CafeDemoChoice} from './cafe-trial';
+import {createGameAudio,chooseGameCue} from './game-audio.mjs';
 
 const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds,...specialtyWorlds};
 const advancedJobs=new Set(['mobile-app','b2b']);
@@ -58,7 +60,7 @@ type CafeState = {
   week: number; budget: number; trust: number; visitors: number; profit: number; xp: number;
   chapter: number; stage: number; status: string; history: Report[]; profile?: Profile; reputation?: number; cash?:number; adLimit?: number; forecast?: {totalProfit:number;badWeeks:number;risk:string;weeks:{week:number;visits:number;marketing:number;revenue:number;profit:number}[]} | null;
 };
-type WorldBase = {id:string;version:number;profile?:Profile};
+type WorldBase = {id:string;version:number;profile?:Profile;paused?:boolean};
 type CafeWorld=WorldBase & {state:CafeState};
 type TechWorldRecord=WorldBase & {state:TechState};
 type AuthoredWorldRecord=WorldBase & {state:AuthoredState};
@@ -68,6 +70,11 @@ const isAuthoredWorld=(w:World|undefined):w is AuthoredWorldRecord=>!!w&&'trackI
 const isCafeWorld=(w:World|undefined):w is CafeWorld=>!!w&&!isTechWorld(w)&&!isAuthoredWorld(w);
 const titleOf=(w:World)=>isAuthoredWorld(w)?w.state.title:isTechWorld(w)?guidedTracks[w.state.trackId].company:'Кофейня «Зерно»';
 const periodOf=(w:World)=>isAuthoredWorld(w)?'Ход '+w.state.period:isTechWorld(w)?guidedTracks[w.state.trackId].period+' '+w.state.period:'Неделя '+w.state.week;
+function audioProgress(w:World){
+  if(isCafeWorld(w))return {level:Math.floor(w.state.xp/100),achievements:[w.state.week>0?'first':'',w.state.stage>1?'growth':'',w.state.status==='won'?'final':''].filter(Boolean)};
+  if(isAuthoredWorld(w))return {level:Math.floor(w.state.metrics.xp/100),achievements:[w.state.period>0?'first':'',w.state.status==='complete'?'final':''].filter(Boolean)};
+  return {level:0,achievements:[w.state.period>0?'first':'',w.state.period>1?'growth':'',w.state.status==='complete'?'final':''].filter(Boolean)};
+}
 const campaignRevisionId=(c:AuthoredCampaign)=>c.revisionId??c.id;
 const technicalPages=['world','tasks','projects','skills','achievements'] as const;
 type TechnicalPage=(typeof technicalPages)[number];
@@ -198,13 +205,15 @@ export default function App() {
   const motion=motionChoice??!reduceMotion;
   const [sound,setSound]=useState(false);
   const [settingsPending,setSettingsPending]=useState(false);
-  const audioContext=useRef<AudioContext|null>(null);
+  const [gameAudio]=useState(createGameAudio);
   const settingsBusy=useRef(false);
   const [zoom,setZoom]=useState(false);
   const [lessonIndex,setLessonIndex]=useState<number|null>(null);
   const retry=useRef<{fingerprint:string;key:string} | null>(null);
   const actionBusy=useRef(false);
   const live=useRef<HTMLDivElement>(null);
+  useEffect(()=>{gameAudio.setEnabled(sound);},[gameAudio,sound]);
+  useEffect(()=>()=>gameAudio.dispose(),[gameAudio]);
 
   async function loadSession() {
     if(!navigator.onLine){setPending(false);return;}
@@ -433,6 +442,7 @@ export default function App() {
     } catch(e) {setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
   function handleSignedOut(){
+    gameAudio.setEnabled(false);
     csrf='';activeAccount.current=undefined;setUser(null);setStaff(null);setRestrictionUntil(null);setWorlds([]);setWorldId(undefined);setAvatar(avatarDefault);setTaskGrade(undefined);
     setModal(null);setDecision(nextDecision);setMotionChoice(null);setSound(false);setSettingsPending(false);retry.current=null;go('world');
   }
@@ -453,8 +463,9 @@ export default function App() {
       if(before&&before.version>candidate.version)return ws;
       return before?ws.map(w=>w.id===candidate.id?candidate:w):[candidate,...ws];
     });
+    const before=worlds.find(candidate=>candidate.id===changed.id);
+    if(before&&changed.version===before.version+1)playTurnCue(before,changed);
     merge(changed);
-    playConfirmationTone();
     setFeedback('Сервер подтвердил локальный ход.');
     // An idempotent replay may return the original receipt, not the newest world.
     void api<World|{world:World}>(`/worlds/${changed.id}`).then(result=>{
@@ -517,8 +528,11 @@ export default function App() {
     }finally{actionBusy.current=false;setPosting(false);}
   }
   async function applyDecision(input:Decision|TechDecision):Promise<boolean> {
-    if(!world||actionBusy.current)return false;actionBusy.current=true;setPosting(true);setFailure('');setTaskGrade(undefined);
-    if(sound)primeAudio();
+    if(!world||actionBusy.current)return false;
+    if(world.paused){setFailure('Мир на паузе. Возобнови его перед следующим ходом.');return false;}
+    actionBusy.current=true;setPosting(true);setFailure('');setTaskGrade(undefined);
+    const owner=activeAccount.current;
+    primeGameAudio();
     const fingerprint=JSON.stringify([world.id,world.version,input]);
     const isRetry=retry.current?.fingerprint===fingerprint;
     const key=isRetry ? retry.current!.key : controllerKey();
@@ -543,7 +557,7 @@ export default function App() {
       setWorlds(ws=>ws.map(w=>w.id===latestWorld.id && w.version<=latestWorld.version ? latestWorld : w));setWorldId(changed.id);setModal(null);setScreen('world');
       setFeedback(latestWorld.version>changed.version ? 'Ход подтверждён. Показано более новое состояние мира.' : (isCafeWorld(changed)?changed.state.history?.[0]?.title||'Неделя завершена.':'Решение применено.'));
       retry.current=null;
-      playConfirmationTone();
+      if(activeAccount.current===owner&&changed.version===world.version+1)playTurnCue(world,changed);
       window.setTimeout(()=>live.current?.focus(),0);
       return true;
     } catch(e){
@@ -552,36 +566,50 @@ export default function App() {
         try {
           const fresh=getWorlds(await api<World[]|{worlds:World[]}>('/worlds'));
           setWorlds(fresh);
-          setFailure('Мир уже изменился в другом сеансе. Показано актуальное состояние; проверь выбор перед следующим ходом.');
+          setFailure(e.code==='WORLD_PAUSED'?'Мир поставлен на паузу в другом сеансе. Возобнови его перед следующим ходом.':'Мир уже изменился в другом сеансе. Показано актуальное состояние; проверь выбор перед следующим ходом.');
           retry.current=null;
         } catch {setFailure(errorText(e));}
       } else if(e instanceof ApiError && e.status===422 && e.grade){setTaskGrade(e.grade);retry.current=null;}else setFailure(errorText(e));
       return false;
     } finally {actionBusy.current=false;setPosting(false);}
   }
-  function primeAudio(){
+  async function toggleWorldPause(){
+    if(!world||!user||!navigator.onLine||actionBusy.current)return;
+    const owner=user.id, nextPaused=!world.paused;
+    actionBusy.current=true;setPosting(true);setFailure('');setFeedback('');
     try{
-      if(!audioContext.current&&typeof AudioContext==='function')audioContext.current=new AudioContext();
-      if(audioContext.current?.state==='suspended')void audioContext.current.resume().catch(()=>undefined);
-    }catch{/* Audio is optional. */}
+      const next=getWorld(await api<World|{world:World}>(`/worlds/${world.id}/pause`,'PATCH',{paused:nextPaused,expectedVersion:world.version}));
+      if(activeAccount.current!==owner)return;
+      setWorlds(previous=>previous.map(candidate=>candidate.id===next.id&&candidate.version<=next.version?next:candidate));
+      retry.current=null;
+      setFeedback(nextPaused?'Мир на паузе. Прогресс сохранён.':'Мир снова открыт. Новый ход ещё не сделан.');
+    }catch(error){
+      if(activeAccount.current!==owner)return;
+      if(error instanceof ApiError&&error.code==='GAME_RESTRICTED')void refreshRestriction(owner);
+      if(error instanceof ApiError&&error.status===409){
+        try{
+          const next=getWorld(await api<World|{world:World}>(`/worlds/${world.id}`));
+          if(activeAccount.current!==owner)return;
+          setWorlds(previous=>previous.map(candidate=>candidate.id===next.id&&candidate.version<=next.version?next:candidate));
+          setFailure('Состояние мира уже изменилось. Проверь его перед повторной попыткой.');
+        }catch{if(activeAccount.current===owner)setFailure(errorText(error));}
+      }else setFailure(errorText(error));
+    }finally{actionBusy.current=false;setPosting(false);}
   }
-  function playConfirmationTone(){
-    const context=audioContext.current;
-    if(!sound||!context||context.state!=='running')return;
-    try{
-      const tone=context.createOscillator(),gain=context.createGain(),now=context.currentTime;
-      tone.type='sine';tone.frequency.setValueAtTime(660,now);tone.frequency.setValueAtTime(880,now+.07);
-      gain.gain.setValueAtTime(.0001,now);gain.gain.exponentialRampToValueAtTime(.045,now+.022);gain.gain.exponentialRampToValueAtTime(.0001,now+.17);
-      tone.connect(gain);gain.connect(context.destination);tone.start(now);tone.stop(now+.18);
-      tone.onended=()=>{tone.disconnect();gain.disconnect();};
-    }catch{/* Playback must not affect a confirmed turn. */}
+  function primeGameAudio(){
+    if(sound){gameAudio.setEnabled(true);gameAudio.prime();}
+  }
+  function playTurnCue(prior:World,changed:World){
+    const before=audioProgress(prior),after=audioProgress(changed);
+    gameAudio.play(chooseGameCue({levelBefore:before.level,levelAfter:after.level,achievementsBefore:before.achievements,achievementsAfter:after.achievements}));
   }
   async function saveSettings(next:{motion:boolean|null;sound:boolean}){
     if(settingsBusy.current)return;
     const owner=user?.id;
     const before={motion:motionChoice,sound};
     setMotionChoice(next.motion);setSound(next.sound);setFailure('');
-    if(next.sound)primeAudio();
+    gameAudio.setEnabled(next.sound);
+    if(next.sound)gameAudio.prime();
     if(!owner)return;
     settingsBusy.current=true;setSettingsPending(true);
     try{
@@ -616,7 +644,7 @@ export default function App() {
     <p>Доступно на рекламу: <strong>{money(state?.budget)}</strong>. Лимит на эту неделю: <strong>{money(Math.min(state?.adLimit??state?.budget??0,50000))}</strong>.</p>
     {state && state.history.length>0 && <details><summary>Сравнить проведённые кампании</summary><CampaignHistory world={cafeWorld!}/></details>}
     {errorBlock}
-    <button className="gold-button" type="submit" disabled={posting || worldClosed}>{posting?'Считаем последствия…':'Запустить игровую неделю'}</button>
+    <button className="gold-button" type="submit" disabled={posting || worldClosed || world?.paused}>{posting?'Считаем последствия…':'Запустить игровую неделю'}</button>
   </form>;
   const dialogTitle = modal && ({owner:lesson.npc,mentor:'Кот-наставник',district:'Карта района',finances:'Касса · финансы',audience:'Посетители кофейни',sign:'Вывеска и позиционирование',ads:'Рекламный кабинет',auth:mode==='login'?'Вход в SkillTools':'Создать аккаунт',email:({forgot:'Восстановление пароля',resend:'Подтверждение почты',verify:'Подтвердить адрес',reset:'Новый пароль','change-request':'Сменить адрес почты','change-email':'Подтвердить смену почты'})[emailMode]}[modal]);
   if(publicPortfolioSlug)return <div className="app-shell"><Suspense fallback={<p aria-busy="true">Загружаем учебное портфолио…</p>}><PublicPortfolio api={api} slug={publicPortfolioSlug} onClose={closePublicPortfolio}/></Suspense></div>;
@@ -637,14 +665,21 @@ export default function App() {
         {user&&restrictionUntil&&<section className="panel" aria-label="Ограничение игровых действий"><p role="status" className="notice">Игровые действия временно ограничены до <time dateTime={restrictionUntil}>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short'}).format(new Date(restrictionUntil))}</time>. Поддержка остаётся доступна.</p><button className="secondary-button" onClick={()=>go('support')}>Открыть поддержку</button></section>}
         {pending ? <section className="panel" aria-busy="true"><p>Загружаем твой мир…</p></section> : <>
           {!modal && errorBlock}
+          {user&&world&&world.state.status==='active'&&(screen==='world'||screen==='tasks')&&<section className="panel" aria-labelledby="world-pause-title">
+            <h2 id="world-pause-title">{world.paused?'Мир на паузе':'Управление кампанией'}</h2>
+            <p>{world.paused?'Прогресс сохранён. Можно читать материалы и отчёты, но новые ходы доступны только после возобновления.':'Поставь мир на паузу, если хочешь заняться другой кампанией. Уже сохранённый прогресс не изменится.'}</p>
+            <button type="button" className="secondary-button" disabled={posting||!online||!!restrictionUntil} onClick={()=>void toggleWorldPause()}>{world.paused?'Возобновить кампанию':'Поставить кампанию на паузу'}</button>
+            {(!online||restrictionUntil)&&<p>{online?'Изменение кампании временно недоступно.':'Для изменения статуса нужно подключение к интернету.'}</p>}
+            <small>Пауза и возобновление меняют версию мира: старый неотправленный ход потребуется создать заново.</small>
+          </section>}
           {!modal&&trialDraft&&(screen==='world'||screen==='professions')&&!(user&&screen==='professions'&&selectedJob?.id==='cafe'&&!hasCafe)&&<section className="panel" aria-label="Сохранённая пробная неделя">
             <h2>Сохранённая пробная неделя</h2><p>{trialTitle}</p>
             {user&&hasCafe?<p>В этом аккаунте уже есть кофейня. Пробный ход не заменит её и не изменит результаты.</p>:<button className="gold-button" onClick={selectCafeForTrial}>Продолжить перенос</button>}{' '}
             <button className="secondary-button" onClick={discardGuestTrial}>Убрать пробный ход</button>
           </section>}
           {!modal && feedback && <div className="feedback" role="status" tabIndex={-1} ref={live}>{feedback}</div>}
-          {techWorld && isTechnicalPage(screen) && <Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем профессиональный мир…</p></section>}><TechWorld key={`${techWorld.id}:${techWorld.state.chapter}`} world={techWorld} page={screen} posting={posting} motion={motion} grade={taskGrade} advance={applyDecision} onBrowse={()=>go('professions')}/></Suspense>}
-          {authoredWorld&&isTechnicalPage(screen)&&<Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем сценарий…</p></section>}><AuthoredWorld key={`${authoredWorld.id}:${authoredWorld.state.currentNode}:${authoredWorld.state.period}`} world={authoredWorld} page={screen} posting={posting} advance={applyDecision} onBrowse={()=>go('community')}/></Suspense>}
+          {techWorld && isTechnicalPage(screen) && <Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем профессиональный мир…</p></section>}><TechWorld key={`${techWorld.id}:${techWorld.state.chapter}`} world={techWorld} paused={!!techWorld.paused} page={screen} posting={posting} motion={motion} grade={taskGrade} advance={applyDecision} onBrowse={()=>go('professions')}/></Suspense>}
+          {authoredWorld&&isTechnicalPage(screen)&&<Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем сценарий…</p></section>}><AuthoredWorld key={`${authoredWorld.id}:${authoredWorld.state.currentNode}:${authoredWorld.state.period}`} world={authoredWorld} page={screen} posting={posting} paused={!!authoredWorld.paused} advance={applyDecision} onBrowse={()=>go('community')}/></Suspense>}
           {screen==='world' && !techWorld && !authoredWorld && <>
             <section className="panel world-hero">
               <div className="panel-heading"><div><p className="eyebrow">{world?'КАМПАНИЯ 01 · МАРКЕТИНГ':'ГИЛЬДИЯ ПРОФЕССИЙ'}</p><h1>{world?'Кофейня «Зерно»':'Осваивай профессии. Создавай свой мир'}</h1></div>{state && <span className="week-badge">Неделя {state.week}</span>}</div>
@@ -656,10 +691,10 @@ export default function App() {
                 </div>
               </>}
             </section>
-            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo onKeepTrial={keepGuestTrial}/></Suspense>}<OfflinePractice/><OfflineWorldPack/></>}
+            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo onKeepTrial={keepGuestTrial}/></Suspense>}<OfflinePractice/><OfflineCafeCampaign/><OfflineWorldPack/></>}
             {latest && <section className="panel results"><div className="panel-heading"><h2>Итоги недели {latest.week}</h2></div><p>{latest.feedback}</p>{latest.visualChanges && <p>{latest.visualChanges}</p>}{latest.competitiveEvent && <p>{latest.competitiveEvent}</p>}{latest.branch in branchHints && <p>{branchHints[latest.branch as keyof typeof branchHints]}</p>}<MetricGrid report={latest} simple/><button className="secondary-button" onClick={()=>open('finances')}>Полный финансовый отчёт</button></section>}
             {state?.forecast && <section className="panel"><h2>Прогноз на 12 недель</h2><p>Ожидаемая прибыль: <strong>{money(state.forecast.totalProfit)}</strong>. Убыточных недель: <strong>{state.forecast.badWeeks}</strong>. Риск: <strong>{({high:'высокий',medium:'средний',low:'низкий'} as Record<string,string>)[state.forecast.risk]}</strong>.</p><details><summary>План по неделям</summary><div className="table-scroll"><table><thead><tr><th>Неделя</th><th>Визиты</th><th>Реклама</th><th>Прибыль</th></tr></thead><tbody>{state.forecast.weeks.map(w=><tr key={w.week}><th scope="row">{w.week}</th><td>{number(w.visits)}</td><td>{money(w.marketing)}</td><td>{money(w.profit)}</td></tr>)}</tbody></table></div></details></section>}
-            {world && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ТЕКУЩАЯ ГЛАВА</p><h2>{lesson.title}</h2></div></div><p>{worldClosed ? state?.status==='won' ? 'Кампания завершена успешно.' : 'Кампания завершена. Итоги доступны в проектах.' : lesson.owner}</p>{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Открыть рекламный кабинет</button>}</section>}
+            {world && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ТЕКУЩАЯ ГЛАВА</p><h2>{lesson.title}</h2></div></div><p>{worldClosed ? state?.status==='won' ? 'Кампания завершена успешно.' : 'Кампания завершена. Итоги доступны в проектах.' : lesson.owner}</p>{!worldClosed && !world?.paused && <button className="gold-button" onClick={()=>open('ads')}>Открыть рекламный кабинет</button>}</section>}
             <section className="panel"><div className="panel-heading"><h2>Главы кофейни</h2></div><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title} data-state={i+1<chapter?'passed':i+1===chapter?'current':'locked'}><span aria-hidden="true">{i+1<chapter?'✓':i+1===chapter?'▶':'◇'}</span><div><b>{i+1}. {l.title}</b><small>{l.note}</small></div>{i+1<=chapter && world && <button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Разбор</button>}</li>)}</ol></section>
           </>}
           {screen==='professions' && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ГИЛЬДИЯ ПРОФЕССИЙ</p><h1>{selectedJob&&user ? 'Создай своего героя' : selectedProfession ? 'Учебные вакансии' : 'Выбери профессию'}</h1></div></div>
@@ -693,7 +728,7 @@ export default function App() {
               <div className="catalog-grid">{professions.filter((p,i)=>(p.available||i<4||showPlanned||query.trim()||area!=='Все направления')&&(area==='Все направления'||area===p.category) && (p.title+' '+p.summary+' '+p.skills.join(' ')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim())).map(p=>
                 <article className="job-card" key={p.id}><div className="job-icon" aria-hidden="true">{professionIcons[p.id]||'◇'}</div><h2>{p.title}</h2><p>{p.summary}</p><p><strong>Навыки:</strong> {p.skills.join(', ')}</p><p><strong>Мир:</strong> {p.world}</p><p>{p.difficulty} · {p.requirements}</p><p>{p.example}</p>{jobs.some(j=>j.professionId===p.id) ? <button className={p.available?'gold-button':'secondary-button'} onClick={()=>{setProfession(p.id);setJob(null);}}>{p.available?'Выбрать профессию':'Посмотреть будущие вакансии'}</button> : <p>Запланировано</p>}</article>)}</div>
             </>}
-            {worlds.length>0&&<div className="panel"><h2>Сохранённые миры</h2>{worlds.map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{titleOf(w)} · {w.profile?.name ?? 'Герой'} · {periodOf(w)}</button>)}</div>}
+            {worlds.length>0&&<div className="panel"><h2>Сохранённые миры</h2>{worlds.map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{titleOf(w)} · {w.profile?.name ?? 'Герой'} · {periodOf(w)}{w.paused?' · на паузе':''}</button>)}</div>}
           </section>}
           {screen==='community'&&<section className="panel"><div className="panel-heading"><div><p className="eyebrow">ПРОВЕРЕНО РЕДАКЦИЕЙ · УЧЕБНЫЕ СИМУЛЯЦИИ</p><h1>Авторские сценарии</h1></div></div>
             <p>Это опубликованные истории для практики навыков, не вакансии и не работа у реальных работодателей.</p>
@@ -702,25 +737,25 @@ export default function App() {
             </form>:publishedPending?<p aria-busy="true">Загружаем опубликованные сценарии…</p>:publishedError?<p className="notice" role="alert">{publishedError}</p>:published.length?
               <div className="catalog-grid">{published.map(c=><article className="job-card" key={campaignRevisionId(c)}><p className="eyebrow">АВТОРСКИЙ СЦЕНАРИЙ</p><h2>{c.title}</h2><p>Редакция {c.revision}{typeof c.episodes==='number'?' · Эпизодов: '+c.episodes:''}</p><button className="gold-button" onClick={()=>selectAuthored(c)}>Выбрать сценарий</button></article>)}</div>
             :<p>Пока нет опубликованных сценариев. Основные профессии доступны в гильдии.</p>}
-            {worlds.some(isAuthoredWorld)&&<><h2>Сохранённые авторские миры</h2>{worlds.filter(isAuthoredWorld).map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{w.state.title} · Редакция {w.state.revision} · {periodOf(w)}</button>)}</>}
+            {worlds.some(isAuthoredWorld)&&<><h2>Сохранённые авторские миры</h2>{worlds.filter(isAuthoredWorld).map(w=><button className="secondary-button" key={w.id} onClick={()=>{setWorldId(w.id);go('world');}}>{w.state.title} · Редакция {w.state.revision} · {periodOf(w)}{w.paused?' · на паузе':''}</button>)}</>}
           </section>}
-          {screen==='tasks' && !techWorld && !authoredWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
+          {screen==='tasks' && !techWorld && !authoredWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && !world?.paused && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
           {screen==='library' && <section className="panel"><h1>Библиотека знаний</h1><p>Короткие материалы по профессиям. Их можно открыть в любой момент.</p><h2>Маркетинг</h2>{lessons.map(l=><details key={l.title}><summary>{l.title} · {l.note}</summary><p>{l.lesson}</p><p><strong>Пример:</strong> {l.example}</p></details>)}<h2>Словарь метрик</h2>{glossary.map(item=><details key={item.term}><summary>{item.term} · {item.name}</summary><p><strong>{item.formula}</strong></p><p>{item.meaning}</p></details>)}{Object.entries(guidedTracks).map(([id,t])=><div key={id}><h2>{t.title}</h2>{t.chapters.map(c=><details key={c.id}><summary>{c.title}</summary><p>{c.lesson}</p><p><strong>Навыки:</strong> {c.skills.join(', ')}</p></details>)}</div>)}</section>}
           {screen==='library'&&<Suspense fallback={null}><ReviewLibrary api={api} onPractice={id=>{setRequestedPractice(id);go('skills');}}/></Suspense>}
           {screen==='skills' && !techWorld && !authoredWorld && <section className="panel"><h1>Навыки</h1><p>{state?.week ? 'По отмеченным темам ты уже применял знания на практике.' : 'Примени знания в игре, чтобы здесь появились изученные темы.'}</p><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title}><span>{state?.history?.some(h=>h.chapter===i+1)?'✓':'◇'}</span><b>{l.note}</b><button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Материал</button></li>)}</ol></section>}
           {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user} requestedTaskId={requestedPractice}/><ProWorkshops key={'pro:'+(user?.id??'guest')} api={api} signedIn={!!user} onPlans={()=>go('pro')}/></Suspense>}
           {world&&user&&(screen==='tasks'||screen==='projects')&&<CampaignCheckpoints<World> key={world.id} worldId={world.id} api={api} onRestored={next=>acceptRestored(next,user.id)}/>}
-          {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSynced={next=>acceptSynced(next,user.id)}/>}
+          {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSend={primeGameAudio} onSynced={next=>acceptSynced(next,user.id)}/>}
           {user&&world&&(screen==='world'||screen==='projects')&&<OfflineWorldPack key={user.id+':'+world.id} world={world}/>}
           {screen==='projects' && <Suspense fallback={null}><PortfolioExport worlds={worlds}/>{user&&<PublishedPortfolio key={user.id} api={api} worlds={worlds}/>}</Suspense>}
           {screen==='projects' && !techWorld && !authoredWorld && <section className="panel"><h1>Учебные проекты</h1><p>Здесь собраны решения и результаты в выбранном мире. Это учебный опыт.</p>{state?.history?.length ? state.history.map(r=><details key={r.week}><summary>Неделя {r.week} · {r.title}</summary><p>{r.feedback}</p><MetricGrid report={r}/></details>) : <p>Первый отчёт появится после игровой недели.</p>}</section>}
           {screen==='achievements' && !techWorld && !authoredWorld && <section className="panel"><h1>Достижения</h1><dl className="status-grid"><div><dt>☕ Первая неделя</dt><dd>{state?.week?'Открыто':'Заверши первую неделю'}</dd></div><div><dt>✦ Кофейня растёт</dt><dd>{(state?.stage??0)>1?'Открыто':'Достигни второй стадии кофейни'}</dd></div><div><dt>♛ Дело пошло</dt><dd>{state?.status==='won'?'Открыто':'Успешно заверши кампанию'}</dd></div></dl></section>}
-          {screen==='profile' && <section className="panel"><h1>Профиль</h1><p><button className="secondary-button" onClick={()=>go('support')}>Поддержка и уведомления</button></p>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
+          {screen==='profile' && <section className="panel"><h1>Профиль</h1><p><button className="secondary-button" onClick={()=>go('support')}>Поддержка и уведомления</button></p>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>!w.paused&&w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
           {screen==='profile'&&user&&<Suspense fallback={null}><AccountSecurity key={user.id} api={api} onSignedOut={handleSignedOut}/></Suspense>}
           {screen==='support'&&<Suspense fallback={<p aria-busy="true">Загружаем поддержку…</p>}><SupportPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')}/></Suspense>}
           {screen==='pro' && <section className="panel"><p className="eyebrow">ПРОФЕССИОНАЛЬНЫЕ МАСТЕРСКИЕ</p><h1>SkillTools Pro</h1><p>Мастерские открываются бесплатно. Начальные кампании работают так же, как раньше.</p><button className="gold-button" onClick={()=>go('professions')}>Открыть доступные кампании</button></section>}
           {screen==='pro'&&<Suspense fallback={null}><PlanPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')} onPractice={()=>go('skills')}/></Suspense>}
-          {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звук подтверждённого хода</label></div><p>{user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
+          {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звуки игры</label></div><p>Короткие сигналы после подтверждённого хода, нового уровня или достижения. {user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&['support','administrator'].includes(staff.role)&&<Suspense fallback={<p aria-busy="true">Загружаем входящие обращения…</p>}><SupportPanel key={'staff:'+user.id} api={api} signedIn mode="staff" staffRole={staff.role}/></Suspense>}
         </>}

@@ -49,3 +49,8 @@
 .st-graph-status{color:#abf0bd}
 @media(max-width:850px){.st-graph-inline,.st-graph-id{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:420px){.st-graph-effect-fields{grid-template-columns:minmax(0,1fr)}}
+
+.st-graph-editor label,.st-graph-missing span{overflow-wrap:anywhere}
+.st-graph-missing{list-style:none;padding-inline-start:0;display:grid;gap:.35rem}
+.st-graph-missing li{min-width:0;display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.st-graph-missing .secondary-button{max-width:100%;overflow-wrap:anywhere}

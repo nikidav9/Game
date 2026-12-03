@@ -37,6 +37,10 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
   const user={cookie:learner.cookie}, stranger={cookie:peer.cookie}, operator={cookie:staff.cookie}, overseer={cookie:admin.cookie};
   await pool.query("UPDATE skilltools_users SET role='support' WHERE id=$1",[staff.data.id]);
   await pool.query("UPDATE skilltools_users SET role='administrator' WHERE id=$1",[admin.data.id]);
+  // Ensure the staff inbox is never an empty/private fixture collection, even
+  // when this file runs alone. Concurrent suites can add further foreign rows.
+  await pool.query(`INSERT INTO skilltools_support_cases(id,owner_id,subject,status)
+    VALUES(gen_random_uuid(),$1,'Independent resolved fixture','resolved')`,[admin.data.id]);
 
   // Staff sees a shared queue. Other API files use the same test database and
   // can create or resolve their own cases while this test is running.
@@ -149,6 +153,8 @@ test('HTTP + PostgreSQL: private support, role isolation, bounded text, idempote
   assert.equal((await req('GET','/me',stranger)).status,200);
 
   // The canned queue exceeds a single staff page. Composite order and cursor retain every row.
+  await pool.query(`INSERT INTO skilltools_support_cases(id,owner_id,subject,updated_at)
+    SELECT gen_random_uuid(),$1,'Independent open fixture',date_trunc('second',now()) FROM generate_series(1,4)`,[admin.data.id]);
   const {rows:fixtures}=await pool.query(`INSERT INTO skilltools_support_cases(id,owner_id,subject,updated_at)
     SELECT gen_random_uuid(),$1,'Pagination fixture',date_trunc('second',now()) FROM generate_series(1,53)
     RETURNING id`,[peer.data.id]);

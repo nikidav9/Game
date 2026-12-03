@@ -1,3 +1,5 @@
+import {advancedPractice} from './advanced-practice.mjs';
+
 const skill=(id,title,tracks,prerequisites,difficulty,summary)=>({id,title,tracks,prerequisites,difficulty,summary});
 export const skillGraph = [
   skill('segment','Сегментация',['marketing'],[],1,'Выделяй людей со схожими потребностями, а не только по демографии.'),
@@ -217,4 +219,5 @@ export const practiceTasks = [
       options:options(['label','Отметить, что база и компания учебные'],['method','Показать формулу вклада и ограничения периода'],['privacy','Убрать персональные данные и доступы'],['claim','Назвать учебный отчёт коммерческим кейсом'],['hide','Спрятать критерии, чтобы решение казалось убедительнее']),
       hints:['Читателю нужны воспроизводимость и ясный статус исследования.'],...world('У руководителя остаётся проверяемый вывод без раскрытия данных.'),
     }),
+  ...advancedPractice,
 ];

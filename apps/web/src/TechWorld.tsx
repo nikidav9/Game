@@ -115,8 +115,8 @@ function History({history,trackId,withMetrics=false}:{history:TechReport[];track
 function Section({title,children,sectionRef}:{title:string;children:ReactNode;sectionRef?:Ref<HTMLElement>}){
   return <section className="panel" ref={sectionRef}><div className="panel-heading"><h2>{title}</h2></div>{children}</section>;
 }
-type Props={world:TechWorldRecord;page:TechPage;posting:boolean;motion:boolean;grade?:Grade;advance:(decision:TechDecision)=>Promise<boolean>;onBrowse:()=>void};
-export default function TechWorld({world,page,posting,motion,grade,advance,onBrowse}:Props){
+type Props={world:TechWorldRecord;page:TechPage;posting:boolean;motion:boolean;paused?:boolean;grade?:Grade;advance:(decision:TechDecision)=>Promise<boolean>;onBrowse:()=>void};
+export default function TechWorld({world,page,posting,motion,paused=false,grade,advance,onBrowse}:Props){
   const {state}=world, {trackId}=state;
   const track=tracks[trackId], ui=isMarketing(trackId)?{icon:'▥',area:'МАРКЕТИНГ',subtitle:track.title,theme:trackId}:isSpecialty(trackId)?{icon:'✦',area:'ПРОФЕССИОНАЛЬНЫЙ МИР',subtitle:track.title,theme:trackId}:trackLabels[trackId];
   const unit=track.chapters[state.chapter-1];
@@ -138,7 +138,7 @@ export default function TechWorld({world,page,posting,motion,grade,advance,onBro
   }
   function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(posting||finished||!option||needSource&&(!source.trim()||sourceBytes>4000))return;
+    if(paused||posting||finished||!option||needSource&&(!source.trim()||sourceBytes>4000))return;
     void advance({optionId:option,...(needSource?{source}: {})}).then(ok=>{if(ok&&needSource)clearDraft();});
   }
   if(page==='projects')return <Section title="Учебное портфолио"><p>{track.job} · {track.company}. Отчёты и результаты работы, не коммерческий опыт.</p><History history={state.history} trackId={trackId} withMetrics/></Section>;
@@ -170,7 +170,8 @@ export default function TechWorld({world,page,posting,motion,grade,advance,onBro
         </>:lab?.prompt?<p>{lab.prompt}</p>:null}
         <fieldset style={{minInlineSize:0}}><legend>Рабочее решение</legend>{unit.choices.map((ch:{id:string;label:string})=><label className="form-field" key={ch.id}><span><input type="radio" name="tech-option" value={ch.id} checked={option===ch.id} onChange={()=>setOption(ch.id)} required/> {ch.label}</span></label>)}</fieldset>
         {grade&&!grade.passed&&<div className="notice" role="alert"><p>{grade.message}</p><p>Ход не применён. Исправь решение и попробуй снова.</p><Preview data={grade.preview}/></div>}
-        <button type="submit" className="gold-button" disabled={posting || !option || (needSource&&(!source.trim()||sourceBytes>4000))}>{posting?'Проверяем…':needSource?'Проверить и применить':'Применить решение'}</button>
+        {paused&&<p role="status" className="notice">Кампания на паузе. Можно подготовить решение, но отправить его получится только после возобновления.</p>}
+        <button type="submit" className="gold-button" disabled={paused || posting || !option || (needSource&&(!source.trim()||sourceBytes>4000))}>{posting?'Проверяем…':needSource?'Проверить и применить':'Применить решение'}</button>
       </form>
     </Section>}
     <Section title="Главы кампании"><ol className="chapter-list">{track.chapters.map((c,i)=><li key={c.id} className="chapter-row" data-state={state.history.some(r=>r.chapter===i+1||r.chapter===c.id)?'passed':i+1===state.chapter?'current':'locked'}><span aria-hidden="true">{state.history.some(r=>r.chapter===i+1||r.chapter===c.id)?'✓':i+1===state.chapter?'▶':'◇'}</span><div><b>{i+1}. {c.title}</b><small>{c.skills.join(' · ')}</small></div></li>)}</ol></Section>

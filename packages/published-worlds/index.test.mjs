@@ -184,3 +184,104 @@ test('both admin and engine reject non-integer, unknown and out-of-range effects
   assert.equal(publicPublishedWorld(legacy).metrics.budget,50000);
   assert.equal(play(rehydratePublishedWorld(legacy,graph()),'research').metrics.trust,70);
 });
+
+test('authored NPC dialogue metadata and inventory project only current data and apply actual changes once', () => {
+  const authored=graph();
+  authored.npcs=[{id:'owner',name:'Рита',role:'Владелица кофейни'},{id:'auditor',name:'Федя'}];
+  authored.items=[{id:'sample',title:'Пробные купоны',initial:9995},
+    {id:'constructor',title:'Партии кофе',initial:3},{id:'unlisted',title:'Карты',initial:0}];
+  Object.assign(authored.nodes[0],{npcId:'owner',chapterLabel:'Часть I. Знакомство',brief:'Предложите способ проверить спрос.',
+    itemEffects:{sample:1000,constructor:-3}});
+  Object.assign(authored.nodes[1],{npcId:'auditor',chapterLabel:'Часть II. Проверка',brief:'Аудитор приготовил материалы.',
+    itemEffects:{constructor:12,sample:-20}});
+  authored.nodes[2].itemEffects={constructor:-999,sample:0};
+  const source=create(authored);
+  const publicSource=publicPublishedWorld(source);
+  assert.equal(publicSource.episode.npc,'Рита');
+  assert.equal(publicSource.episode.npcRole,'Владелица кофейни');
+  assert.equal(publicSource.episode.chapterLabel,'Часть I. Знакомство');
+  assert.equal(publicSource.episode.brief,'Предложите способ проверить спрос.');
+  assert.deepEqual(publicSource.inventory,[
+    {id:'sample',title:'Пробные купоны',count:10000}, {id:'constructor',title:'Партии кофе',count:0},
+    {id:'unlisted',title:'Карты',count:0},
+  ]);
+  assert.deepEqual(publicSource.initialInventoryChanges,[
+    {id:'sample',title:'Пробные купоны',delta:5,count:10000}, {id:'constructor',title:'Партии кофе',delta:-3,count:0},
+  ]);
+  for(const secret of ['itemEffects','npcs','graphHash','Федя','Аудитор приготовил']) {
+    assert.ok(!JSON.stringify(publicSource).includes(secret),secret);
+  }
+  const second=play(source,'expensive');
+  assert.equal(second.episode.npc,'Федя');
+  assert.equal(second.episode.npcRole,null);
+  assert.match(second.report.feedback,/Партии кофе/);
+  assert.deepEqual(second.report.inventoryChanges,[
+    {id:'sample',title:'Пробные купоны',delta:-20,count:9980},{id:'constructor',title:'Партии кофе',delta:12,count:12},
+  ]);
+  const repeat=play(play(second,'brief'),'expensive');
+  assert.deepEqual(repeat.inventory,second.inventory);
+  assert.deepEqual(repeat.report.inventoryChanges,[]);
+  const finished=play(repeat,'research');
+  assert.equal(finished.episode.npc,'Наставник');
+  assert.deepEqual(finished.report.inventoryChanges,[{id:'constructor',title:'Партии кофе',delta:-12,count:0}]);
+  assert.equal(play(finished,'success').status,'complete');
+});
+
+test('extras participate in graph pins, reordering object keys is harmless, and progress cannot get duplicate stock', () => {
+  const authored=graph();
+  authored.npcs=[{id:'one',name:'Настя',role:'Наставница'}];
+  authored.items=[{id:'delta',title:'Жетоны',initial:40},{id:'note',title:'Карточки',initial:2}];
+  Object.assign(authored.nodes[0],{npcId:'one',itemEffects:{note:2,delta:1}});
+  assert.notEqual(create(authored).graphHash,create().graphHash);
+  const saved=JSON.parse(JSON.stringify(persistPublishedWorld(create(authored))));
+  authored.nodes[0].itemEffects={delta:1,note:2};
+  authored.npcs[0]={role:'Наставница',id:'one',name:'Настя'};
+  assert.deepEqual(rehydratePublishedWorld(saved,authored).inventory,saved.inventory);
+  assert.throws(()=>rehydratePublishedWorld({...saved,inventory:[saved.inventory[0],saved.inventory[0]]},authored),/инвентарь/);
+  assert.throws(()=>rehydratePublishedWorld({...saved,inventory:undefined},authored),/инвентарь/);
+  authored.npcs[0].role='Сотрудница';
+  assert.throws(()=>rehydratePublishedWorld(saved,authored),/изменился/);
+  const old=JSON.parse(JSON.stringify(persistPublishedWorld(create())));
+  delete old.inventory;
+  delete old.episode.npcRole;
+  delete old.episode.chapterLabel;
+  assert.equal(publicPublishedWorld(old).episode.chapterLabel,null);
+  assert.deepEqual(rehydratePublishedWorld(old,graph()).inventory,[]);
+});
+
+test('playable graph rejects unbounded declarations, duplicates, unknown references and executable expressions', () => {
+  for(const alter of [
+    g=>g.npcs=null,
+    g=>g.npcs=[{id:'npc',name:'Имя',role:' '}],
+    g=>g.npcs=[{id:'npc',name:'Имя',role:'Роль'},{id:'npc',name:'Другое имя'}],
+    g=>g.nodes[0].npcId='ghost',
+    g=>g.nodes[0].brief='x'.repeat(1201),
+    g=>g.nodes[0].chapterLabel='x'.repeat(121),
+    g=>g.items=[{id:'one',title:'Жетон',initial:10001}],
+    g=>g.items=[{id:'one',title:'Жетон',initial:1},{id:'one',title:'Другой жетон',initial:0}],
+    g=>g.nodes[0].itemEffects={ghost:1},
+    g=>{g.items=[{id:'one',title:'Жетон',initial:0}];g.nodes[0].itemEffects={one:1001}},
+    g=>{g.items=[{id:'one',title:'Жетон',initial:0}];g.nodes[0].itemEffects={one:'20+3'}},
+    g=>{g.items=[{id:'one',title:'Жетон',initial:0}];g.nodes[0].itemEffects={one:{delta:12}}},
+  ]){
+    const changed=graph();alter(changed);
+    assert.throws(()=>create(changed),RangeError);
+  }
+});
+
+test('editor and engine agree on Unicode accepted by PostgreSQL JSONB',()=>{
+  const ready=graph();
+  ready.nodes[0].brief='Привет!\nРабочая ситуация ☕🙂';
+  ready.npcs=[{id:'owner',name:'Мира',role:'Владелица'}];
+  ready.nodes[0].npcId='owner';
+  assert.deepEqual(validateContentGraph(ready),[]);
+  assert.equal(create(ready).episode.brief,ready.nodes[0].brief);
+  for(const [type,field] of [['nodes','brief'],['nodes','body'],['nodes','chapterLabel'],['npcs','name']]){
+    for(const bad of ['Не проходит\0','Не проходит\ud800']){
+      const broken=structuredClone(ready);
+      broken[type][0][field]=bad;
+      assert.ok(validateContentGraph(broken).length>0);
+      assert.throws(()=>create(broken),RangeError);
+    }
+  }
+});

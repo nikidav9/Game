@@ -8,7 +8,7 @@ import { createOnboarding } from './onboarding.mjs';
 import { createModeration } from './moderation.mjs';
 import { createEmailActions, makeSmtpSender } from './email-actions.mjs';
 import { createOAuth, loadOAuthProviders } from './oauth.mjs';
-import { makePool, migrate, postgresStore } from './store.mjs';
+import { databaseIsReady, makePool, migrate, postgresStore } from './store.mjs';
 import * as engine from '../../../packages/world-engine/marketing.mjs';
 import { configuredGrader } from '../../../packages/tech-grade/client.mjs';
 
@@ -31,7 +31,14 @@ if (smtpRequested) {
 }
 const pool = makePool(process.env.DATABASE_URL);
 if (process.env.AUTO_MIGRATE === '1') await migrate(pool);
-else await pool.query('SELECT user_id FROM skilltools_learning_diagnostics LIMIT 0');
+try {
+  if(!await databaseIsReady(pool))throw new Error('Pending database migrations');
+  await pool.query('SELECT paused FROM skilltools_worlds LIMIT 0');
+  await pool.query('SELECT user_id FROM skilltools_learning_diagnostics LIMIT 0');
+} catch {
+  await pool.end();
+  throw new Error('Database schema is not ready. Apply migrations before starting SkillTools.');
+}
 const store = postgresStore(pool);
 const emailActions = send ? createEmailActions({store,origin:appOrigin,send}) : undefined;
 const oauth = useOAuth ? createOAuth({store,providers:oauthProviders,origin:appOrigin}) : undefined;
@@ -39,10 +46,7 @@ const graderOrigin = process.env.GRADER_URL;
 const gradeTech = configuredGrader(graderOrigin);
 const edgeContext=createEdgeContext({
   trustedPeer:process.env.TRUSTED_EDGE_IP,
-  checkDatabase:async()=>{
-    const result=await pool.query({text:'SELECT 1 FROM skilltools_migrations LIMIT 1',query_timeout:650});
-    return result.rowCount===1;
-  },
+  checkDatabase:()=>databaseIsReady(pool),
   checkRunner:graderOrigin ? async()=>{
     const response=await fetch(new URL('/health',graderOrigin),{
       redirect:'error',signal:AbortSignal.timeout(650),

@@ -13,8 +13,18 @@ export function makePool(connectionString) {
   return pool;
 }
 
+const migrationFiles=Object.freeze(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql','011_onboarding.sql','012_moderation.sql','013_learning_review.sql','014_world_pause.sql']);
+
+export async function databaseIsReady(pool){
+  const {rows:[result]}=await pool.query({
+    text:'SELECT count(*)::int AS applied FROM skilltools_migrations WHERE version BETWEEN 1 AND $1',
+    values:[migrationFiles.length],query_timeout:650,
+  });
+  return result.applied===migrationFiles.length;
+}
+
 export async function migrate(pool) {
-  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql','011_onboarding.sql','012_moderation.sql','013_learning_review.sql'].map(name =>
+  const files = await Promise.all(migrationFiles.map(name =>
     readFile(new URL('../migrations/' + name, import.meta.url), 'utf8')));
   const conn = await pool.connect();
   try {
@@ -51,6 +61,7 @@ const authRequired = () => new Problem(401,'AUTH_REQUIRED','Войди, чтоб
 const badPassword = () => new Problem(401,'BAD_CURRENT_PASSWORD','Текущий пароль неверен.');
 const missingSession = () => new Problem(404,'SESSION_NOT_FOUND','Сеанс не найден.');
 const conflict = () => new Problem(409, 'VERSION_CONFLICT', 'Мир уже изменился. Обнови данные и попробуй снова.');
+const pausedWorld = () => new Problem(409, 'WORLD_PAUSED', 'Мир на паузе. Возобнови кампанию перед новым ходом.');
 
 
 export function postgresStore(pool) {
@@ -299,7 +310,7 @@ export function postgresStore(pool) {
         const {rows:[profile]} = await conn.query(`SELECT id,email,created_at AS "createdAt"
           FROM skilltools_users WHERE id=$1`, [userId]);
         if (!profile) throw new Problem(401,'AUTH_REQUIRED','Войди, чтобы продолжить.');
-        const {rows:worlds} = await conn.query(`SELECT id,state,version,profile,created_at AS "createdAt",
+        const {rows:worlds} = await conn.query(`SELECT id,state,version,profile,paused,created_at AS "createdAt",
           updated_at AS "updatedAt" FROM skilltools_worlds WHERE user_id=$1 ORDER BY updated_at DESC,id`, [userId]);
         await conn.query('COMMIT');
         return {exportedAt:new Date(),profile,worlds};
@@ -309,7 +320,7 @@ export function postgresStore(pool) {
       } finally { conn.release(); }
     },
     async listWorlds(id) {
-      const { rows } = await pool.query(`SELECT id,state,version,profile FROM skilltools_worlds
+      const { rows } = await pool.query(`SELECT id,state,version,profile,paused FROM skilltools_worlds
         WHERE user_id=$1 ORDER BY updated_at DESC,id LIMIT 100`, [id]);
       return rows;
     },
@@ -332,7 +343,7 @@ export function postgresStore(pool) {
         if(!owner.rowCount)throw authRequired();
         await assertGameAllowed(conn,id);
         const { rows } = await conn.query(`INSERT INTO skilltools_worlds(id,user_id,profile,state)
-          VALUES($1,$2,$3,$4) RETURNING id,state,version,profile`, [randomUUID(), id, profile, state]);
+          VALUES($1,$2,$3,$4) RETURNING id,state,version,profile,paused`, [randomUUID(), id, profile, state]);
         await conn.query('COMMIT');
         return rows[0];
       } catch(error) {
@@ -341,22 +352,49 @@ export function postgresStore(pool) {
       } finally {conn.release();}
     },
     async getWorld(userId, worldId) {
-      const { rows } = await pool.query('SELECT id,state,version,profile FROM skilltools_worlds WHERE id=$1 AND user_id=$2', [worldId, userId]);
+      const { rows } = await pool.query('SELECT id,state,version,profile,paused FROM skilltools_worlds WHERE id=$1 AND user_id=$2', [worldId, userId]);
       if (!rows[0]) throw notFound();
       return rows[0];
+    },
+    async setWorldPaused(userId, worldId, expectedVersion, paused) {
+      const conn=await pool.connect();
+      try {
+        await conn.query('BEGIN');
+        const owner=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR KEY SHARE',[userId]);
+        if(!owner.rowCount)throw authRequired();
+        await assertGameAllowed(conn,userId);
+        const {rows:[world]}=await conn.query(`SELECT id,state,version,profile,paused FROM skilltools_worlds
+          WHERE id=$1 AND user_id=$2 FOR UPDATE`, [worldId,userId]);
+        if(!world)throw notFound();
+        if(world.version!==expectedVersion)throw conflict();
+        let result=world;
+        if(world.paused!==paused){
+          // A lifecycle edit is not a turn, so it leaves state, timestamps used
+          // for gameplay recency, activity and decision history untouched.
+          const {rows:[changed]}=await conn.query(`UPDATE skilltools_worlds SET paused=$2,version=version+1
+            WHERE id=$1 RETURNING id,state,version,profile,paused`,[worldId,paused]);
+          result=changed;
+        }
+        await conn.query('COMMIT');
+        return result;
+      }catch(error){
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      }finally{conn.release();}
     },
     async readAdvance(userId, worldId, expectedVersion, key, decision) {
       // One statement observes state and the idempotency receipt from the same
       // MVCC snapshot. It deliberately takes no lock while a lab is checked.
-      const { rows: [row] } = await pool.query(`SELECT w.id,w.state,w.version,w.profile,
+      const { rows: [row] } = await pool.query(`SELECT w.id,w.state,w.version,w.profile,w.paused,
         d.expected_version,d.input=$4::jsonb AS same_input,d.result
         FROM skilltools_worlds w LEFT JOIN skilltools_decisions d ON d.world_id=w.id AND d.idempotency_key=$3
         WHERE w.id=$1 AND w.user_id=$2`, [worldId, userId, key, JSON.stringify(decision)]);
       if (!row) throw notFound();
       if (row.result !== null) return { replay: ensureReplay(row, expectedVersion) };
+      if (row.paused) throw pausedWorld();
       if (row.version !== expectedVersion) throw conflict();
-      const { id,state,version,profile } = row;
-      return { world: { id,state,version,profile } };
+      const { id,state,version,profile,paused } = row;
+      return { world: { id,state,version,profile,paused } };
     },
     async advanceWorld(userId, worldId, expectedVersion, key, decision, evaluate) {
       const conn = await pool.connect();
@@ -365,7 +403,7 @@ export function postgresStore(pool) {
         const owner=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR KEY SHARE',[userId]);
         if(!owner.rowCount)throw authRequired();
         await assertGameAllowed(conn,userId);
-        const { rows: [world] } = await conn.query(`SELECT id,state,version,profile FROM skilltools_worlds
+        const { rows: [world] } = await conn.query(`SELECT id,state,version,profile,paused FROM skilltools_worlds
           WHERE id=$1 AND user_id=$2 FOR UPDATE`, [worldId, userId]);
         if (!world) throw notFound();
         const { rows: [previous] } = await conn.query(`SELECT expected_version, input=$3::jsonb AS same_input, result
@@ -375,10 +413,11 @@ export function postgresStore(pool) {
           await conn.query('COMMIT');
           return replay;
         }
+        if (world.paused) throw pausedWorld();
         if (world.version !== expectedVersion) throw conflict();
         const state = evaluate(world.state, decision);
         const { rows: [result] } = await conn.query(`UPDATE skilltools_worlds SET state=$2,version=version+1,updated_at=now()
-          WHERE id=$1 RETURNING id,state,version,profile`, [worldId, state]);
+          WHERE id=$1 RETURNING id,state,version,profile,paused`, [worldId, state]);
         await conn.query(`INSERT INTO skilltools_decisions(world_id,idempotency_key,expected_version,input,result)
           VALUES($1,$2,$3,$4,$5)`, [worldId, key, expectedVersion, decision, result]);
         await conn.query('COMMIT');

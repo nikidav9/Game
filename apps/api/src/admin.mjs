@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {Problem} from './problems.mjs';
+import {isAuthoredText} from '../../../packages/published-worlds/index.mjs';
 
 const contentRoles=['content_editor','reviewer','administrator'];
 const draftRoles=['content_editor','administrator'];
@@ -9,8 +10,9 @@ const validId=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const slugShape=/^[a-z0-9][a-z0-9-]{1,63}$/;
 const own = (value,key) => Object.hasOwn(value,key);
-const object=(value)=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-const bounded=(value,max)=>typeof value==='string'&&value.trim().length>0&&value.length<=max;
+const object=(value)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&
+  (Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null);
+const bounded=(value,max)=>isAuthoredText(value,max)&&value.trim().length>0;
 const key=(value)=>typeof value==='string'&&validId.test(value);
 const list=(value)=>Array.isArray(value)&&value.length<=200;
 const itemList=(value)=>list(value)&&value.every(key)&&new Set(value).size===value.length;
@@ -27,13 +29,35 @@ const transition=(message)=>new Problem(409,'INVALID_CONTENT_TRANSITION',message
 
 export function validateContentGraph(graph) {
   const issues=[];
-  if (!simple(graph,['entry','nodes','skills']) || !key(graph.entry) || !list(graph.nodes) ||
+  if (!simple(graph,['entry','nodes','skills','npcs','items']) || !key(graph.entry) || !list(graph.nodes) ||
       !graph.nodes.length || !list(graph.skills)) return ['Нужны entry, непустой массив nodes и массив skills.'];
   const nodes=new Map();
   const skills=new Map();
+  const npcs=new Set();
+  const items=new Set();
+  if (own(graph,'npcs')) {
+    if (!list(graph.npcs)) issues.push('Список персонажей должен содержать не больше 200 записей.');
+    else for (const [i,npc] of graph.npcs.entries()) {
+      if (!simple(npc,['id','name','role']) || !key(npc.id) || !bounded(npc.name,160) ||
+          own(npc,'role')&&!bounded(npc.role,160)) {
+        issues.push('Некорректный персонаж №'+(i+1)+'. Имя и роль: до 160 символов.');
+      } else if (npcs.has(npc.id)) issues.push('Повторяется персонаж: '+npc.id+'.');
+      else npcs.add(npc.id);
+    }
+  }
+  if (own(graph,'items')) {
+    if (!list(graph.items)) issues.push('Список предметов должен содержать не больше 200 записей.');
+    else for (const [i,item] of graph.items.entries()) {
+      if (!simple(item,['id','title','initial']) || !key(item.id) || !bounded(item.title,160) ||
+          !Number.isSafeInteger(item.initial) || item.initial<0 || item.initial>10_000) {
+        issues.push('Некорректный предмет №'+(i+1)+'. Начальное количество: целое число от 0 до 10000.');
+      } else if (items.has(item.id)) issues.push('Повторяется предмет: '+item.id+'.');
+      else items.add(item.id);
+    }
+  }
   for (const [i,node] of graph.nodes.entries()) {
-    if (!simple(node,['id','title','body','terminal','next','skills','effects']) || !key(node.id) || !bounded(node.title,160) ||
-        own(node,'body')&&!(typeof node.body==='string'&&node.body.length<=5000) ||
+    if (!simple(node,['id','title','body','terminal','next','skills','effects','npcId','brief','chapterLabel','itemEffects']) || !key(node.id) || !bounded(node.title,160) ||
+        own(node,'body')&&!isAuthoredText(node.body,5000) ||
         own(node,'terminal')&&typeof node.terminal!=='boolean' ||
         own(node,'next')&&!itemList(node.next) || own(node,'skills')&&!itemList(node.skills)) {
       issues.push('Некорректный сюжетный узел №'+(i+1)+'.');
@@ -41,6 +65,24 @@ export function validateContentGraph(graph) {
     else nodes.set(node.id,node);
     if (own(node??{},'effects')&&!validEffects(node.effects)) {
       issues.push('Эффекты сюжетного узла №'+(i+1)+' должны содержать только целые изменения budget (до ±50000), trust и reputation (до ±100).');
+    }
+    if (own(node??{},'npcId')&&(!key(node.npcId)||!npcs.has(node.npcId))) {
+      issues.push('Узел №'+(i+1)+' ссылается на неизвестного персонажа.');
+    }
+    if (own(node??{},'brief')&&!isAuthoredText(node.brief,1200)) {
+      issues.push('Бриф узла №'+(i+1)+' должен быть текстом не длиннее 1200 символов.');
+    }
+    if (own(node??{},'chapterLabel')&&!bounded(node.chapterLabel,120)) {
+      issues.push('Название главы для узла №'+(i+1)+' должно содержать от 1 до 120 символов.');
+    }
+    if (own(node??{},'itemEffects')) {
+      if (!object(node.itemEffects)||Object.keys(node.itemEffects).length>200) {
+        issues.push('Изменения предметов узла №'+(i+1)+' должны быть объектом с идентификаторами предметов.');
+      } else for (const [itemId,delta] of Object.entries(node.itemEffects)) {
+        if (!key(itemId)||!items.has(itemId)) issues.push('Узел №'+(i+1)+' ссылается на неизвестный предмет.');
+        if (!Number.isSafeInteger(delta)||Math.abs(delta)>1000)
+          issues.push('Изменение количества предмета в узле №'+(i+1)+' должно быть целым числом от −1000 до 1000.');
+      }
     }
   }
   for (const [i,skill] of graph.skills.entries()) {

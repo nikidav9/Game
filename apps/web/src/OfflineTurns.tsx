@@ -27,7 +27,7 @@ export async function queueOfflineTurn(input:Omit<QueueItem,'id'|'createdAt'>){
   window.dispatchEvent(new Event(eventName));
 }
 async function remove(id:string){await operation('readwrite',s=>s.delete(id));window.dispatchEvent(new Event(eventName))}
-export default function OfflineTurns<T>({owner,api,onSynced}:{owner:string;api:Api;onSynced:(world:T)=>void}){
+export default function OfflineTurns<T>({owner,api,onSend,onSynced}:{owner:string;api:Api;onSend?:()=>void;onSynced:(world:T)=>void}){
   const [items,setItems]=useState<QueueItem[]>([]);
   const [error,setError]=useState('');
   const [pending,setPending]=useState<string|null>(null);
@@ -39,13 +39,15 @@ export default function OfflineTurns<T>({owner,api,onSynced}:{owner:string;api:A
   },[owner]);
   async function send(item:QueueItem){
     if(item.owner!==owner||pending)return;
+    onSend?.();
     setError('');setPending(item.id);
     try{
       const changed=await api<T>('/worlds/'+item.worldId+'/advance','POST',{decision:item.decision,expectedVersion:item.expectedVersion,idempotencyKey:item.idempotencyKey});
       await remove(item.id);onSynced(changed);
     }catch(e){
-      const status=(e as {status?:number})?.status;
-      setError(status===409?'Мир уже изменился. Решение сохранено локально; проверь актуальную главу и создай новый ход.':
+      const problem=e as {status?:number;code?:string};
+      setError(problem?.code==='WORLD_PAUSED'?'Мир на паузе. Ход остался в очереди; после возобновления проверь задачу и создай новый ход.':
+        problem?.status===409?'Мир уже изменился. Решение сохранено локально; проверь актуальную главу и создай новый ход.':
         e instanceof Error?e.message:'Синхронизация не завершилась; решение сохранено.');
     }finally{setPending(null)}
   }

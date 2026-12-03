@@ -72,6 +72,10 @@ function GraphPreview({graph}:{graph:JsonObject}){
  const current=nodes[ids.get(route.at(-1)??origin)??-1];
  const effects=current&&obj(current.effects)?current.effects:null;
  const resources={budget:'Бюджет',trust:'Доверие',reputation:'Репутация'};
+ const npcs=Array.isArray(graph.npcs)?graph.npcs.filter(obj):[];
+ const inventory=Array.isArray(graph.items)?graph.items.filter(obj):[];
+ const npc=current?npcs.find(person=>person.id===current.npcId):undefined;
+ const itemEffects=current&&obj(current.itemEffects)?current.itemEffects:null;
  const nextItems=current?edges.filter(e=>e.from===current.id&&ids.has(e.to)).map(e=>[e.to,nodes[ids.get(e.to)!]] as const):[];
 
  const depth=new Map<number,number>();
@@ -110,8 +114,12 @@ function GraphPreview({graph}:{graph:JsonObject}){
    {current&&<details><summary>Пробное прохождение</summary>
      <p>Проверка ветки не затрагивает сохранённые миры.</p>
      <h5>{display(current.title??current.id)}</h5>
+     {typeof current.chapterLabel==='string'&&current.chapterLabel&&<p><b>Глава:</b> {current.chapterLabel}</p>}
+     {npc&&typeof npc.name==='string'&&<p><b>Персонаж:</b> {npc.name}{typeof npc.role==='string'&&npc.role?' · '+npc.role:''}</p>}
+     {typeof current.brief==='string'&&current.brief&&<p><b>Бриф:</b> {current.brief}</p>}
      {typeof current.body==='string'&&<p>{current.body}</p>}
      {effects&&<ul aria-label="Изменения ресурсов в узле">{Object.entries(resources).flatMap(([key,title])=>typeof effects[key]==='number'&&effects[key]!==0?[<li key={key}>{title}: {Number(effects[key])>0?'+':''}{String(effects[key])}{key==='budget'?' ₽':''}</li>]:[])}</ul>}
+     {itemEffects&&Object.values(itemEffects).some(value=>typeof value==='number'&&value!==0)&&<><p>Запланированные изменения предметов при первом посещении:</p><ul aria-label="Изменения предметов в узле">{Object.entries(itemEffects).flatMap(([id,amount])=>typeof amount==='number'&&amount!==0?[<li key={id}>{display(inventory.find(item=>item.id===id)?.title??id)}: {amount>0?'+':''}{amount}</li>]:[])}</ul></>}
      {current.terminal===true?<p>Финальный узел.</p>:nextItems.length===0?<p>Нет доступного перехода.</p>:
        <div className="actions">{nextItems.map(([id,n])=><button type="button" className="secondary-button" key={id}
          disabled={route.length>=80} onClick={()=>setRoute(previous=>[...previous,id])}>Перейти: {display(n.title??id)}</button>)}</div>}

@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 
 // Build the production web app before running. Standalone fixtures avoid dependence on
 // live accounts, payments, production deployment, or a particular database.
-const DIST=resolve(dirname(fileURLToPath(import.meta.url)),'../apps/web/dist');
+const DIST=resolve(process.env.SKILLTOOLS_WEB_DIST??resolve(dirname(fileURLToPath(import.meta.url)),'../apps/web/dist'));
 const driver=process.env.PUPPETEER_ENTRY
   ? await import(pathToFileURL(resolve(process.env.PUPPETEER_ENTRY)))
   : await import('puppeteer-core');
@@ -47,7 +47,11 @@ try{
   });
   const primary=await browser.createBrowserContext();
   const page=await primary.newPage();
-  const uncaught=[];
+  await page.setViewport({width:360,height:780,isMobile:true,hasTouch:true});
+  const uncaught=[],browserWrites=[];
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname.startsWith('/api/')&&!['GET','HEAD','OPTIONS'].includes(req.method()))browserWrites.push(req.url());
+  });
   page.on('pageerror',error=>uncaught.push(String(error)));
   const scope='#offline-practice';
   const notes='#offline-practice-notes';
@@ -56,10 +60,15 @@ try{
   const status=scope+' [role=status]';
   const waitText=(selector, phrase)=>page.waitForFunction((q,t)=>document.querySelector(q)?.textContent?.includes(t),
     {timeout:10000},selector,phrase);
-  const button=async phrase=>{
+  const button=async (phrase,region=scope)=>{
     const found=await page.waitForFunction((q,t)=>[...document.querySelectorAll(q+' button')].find(
-      item=>item.textContent?.trim()===t&&!item.disabled),{timeout:10000},scope,phrase);
+      item=>item.textContent?.trim()===t&&!item.disabled),{timeout:10000},region,phrase);
+    await found.asElement().evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));
     await found.asElement().click();await found.dispose();
+  };
+  const noOverflow=async phase=>{
+    const widths=await page.evaluate(()=>[document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth]);
+    assert.ok(Math.max(...widths.slice(1))<=widths[0]+1,phase+' horizontal overflow: '+widths.join(' / '));
   };
   await page.goto(base,{waitUntil:'networkidle0'});
   await waitText(scope,'Офлайн-тренировка');
@@ -76,7 +85,8 @@ try{
   assert.ok(entries.includes('/index.html')&&entries.some(path=>/\/assets\/.*\.js$/.test(path)));
   await page.setOfflineMode(true);
   networkDown=true;
-  await page.reload({waitUntil:'domcontentloaded'});
+  const cold=await page.reload({waitUntil:'domcontentloaded'});
+  assert.equal(cold?.fromServiceWorker(),true,'Cold offline navigation must be served by service worker');
   await waitText(scope,'Сейчас офлайн');
   assert.equal(await page.evaluate(async()=>{
     try{await fetch('/api/v1/test-private',{credentials:'include'});return false}catch{return true}
@@ -114,7 +124,49 @@ try{
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(q=>document.querySelector(q)?.value===''&&!document.querySelector(q)?.disabled,
     {timeout:10000},notes);
+  const campaign='section[aria-label="Локальная кампания кофейни «Зерно»"]';
+  const campaignStorage='skilltools-offline-cafe-campaign-v1';
+  await page.waitForSelector(campaign,{visible:true,timeout:10000});
+  const path=['neighbor-quality','office-breakfast','student-combo','regular-guest','test-local-offers','neighbor-quality'];
+  const hasEnding=async()=>await page.waitForFunction(
+    region=>[...document.querySelectorAll(region+' h3, '+region+' h4')].some(el=>/^Кофейня (вышла на устойчивый рост|готова открыть вторую точку)/u.test(el.textContent??'')),
+    {timeout:10000},campaign);
+  const waitWeek=week=>page.waitForFunction((region,week)=>document.querySelector(region+' [data-offline-cafe-week]')?.textContent?.trim()==='Неделя '+week,{timeout:10000},campaign,week);
+  const simulateWeek=async index=>{
+    await waitText(campaign+' section[aria-label="Текущая глава"] .eyebrow','Глава '+index+' из 6');
+    const option=campaign+' input[type=radio][value="'+path[index-1]+'"]';
+    await page.waitForSelector(option,{visible:true,timeout:10000});
+    await page.$eval(option,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+    await page.click(option);
+    await button('Провести неделю',campaign);
+    await waitWeek(index);
+    await noOverflow('guest café week '+index);
+  };
+  await waitWeek(0);
+  await simulateWeek(1);
+  await simulateWeek(2);
+  const savedChoices=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),campaignStorage);
+  assert.deepEqual(await savedChoices(),path.slice(0,2),'Only canonical guest decision IDs are persisted');
+  assert.equal((await page.reload({waitUntil:'domcontentloaded'}))?.fromServiceWorker(),true);
+  await waitWeek(2);
+  for(let week=3;week<=6;week++)await simulateWeek(week);
+  await hasEnding();
+  assert.equal(await page.$(campaign+' button[type=submit]'),null,'Completed campaign offers no additional turn');
+  assert.equal((await page.reload({waitUntil:'domcontentloaded'}))?.fromServiceWorker(),true);
+  await waitWeek(6);
+  await hasEnding();
+  assert.deepEqual(await savedChoices(),path);
+  await button('Начать заново',campaign);
+  await waitWeek(6);
+  await button('Подтвердить сброс',campaign);
+  await waitWeek(0);
+  assert.equal((await page.reload({waitUntil:'domcontentloaded'}))?.fromServiceWorker(),true);
+  await waitWeek(0);
+  assert.deepEqual(await savedChoices(),[],'Reset removes the persisted choices');
+  await noOverflow('guest café reset');
+  console.log('PASS guest six-week café in cold offline Chromium at 360 px: advances, resumes after reload, keeps final and resets');
   assert.equal(calls.some(({method})=>method==='POST'||method==='PATCH'||method==='PUT'||method==='DELETE'),false);
+  assert.deepEqual(browserWrites,[],'The guest campaign never even attempts an API write');
   assert.deepEqual(uncaught,[]);
   console.log('PASS guest offline practice: cold offline reload after warm install, two calculations, persisted and deleted draft, offline private API unavailable, no server writes');
 } finally {
