@@ -1,0 +1,31 @@
+.st-scene{margin:0;min-width:0;background:#13182e;border:1px solid #70556c;border-radius:10px;overflow:hidden}
+.st-scene-view{overflow:auto;overscroll-behavior:contain}
+.st-scene-field{position:relative;min-width:0}
+.st-scene-view.st-zoom .st-scene-field{width:130%}
+.st-scene-field>svg{display:block;width:100%;height:auto}
+.st-hotspot{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;min-width:36px;width:clamp(36px,8%,52px);height:auto;aspect-ratio:1;border:2px solid #ffbf47;border-radius:8px;background:#1a2039e8;color:#ffe9b6;font:700 clamp(16px,2.4vw,25px)/1 system-ui;box-shadow:0 0 0 2px #29182f,0 0 12px #f49b4d65;cursor:pointer;padding:0;z-index:1;touch-action:manipulation}
+.st-hotspot:is(:hover,:focus-visible){z-index:5;background:#573650;outline:2px solid #fff0c4;outline-offset:3px}
+.st-hotspot-label{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);width:max-content;max-width:144px;white-space:normal;display:none;background:#181b36;border:1px solid #ffbf47;color:#fff4cf;padding:.35rem .5rem;font:600 .75rem/1.2 system-ui}
+.st-hotspot:is(:hover,:focus-visible) .st-hotspot-label{display:block}
+.st-scene-caption{display:flex;align-items:center;justify-content:space-between;gap:.45rem;padding:.5rem .65rem;background:#231b30;color:#ffe9b6;font:600 .8rem/1.3 system-ui}
+.st-scene-caption button{background:#302442;border:1px solid #977baf;color:#f7ecd9;padding:.27rem .5rem;min-height:32px;min-width:45px;border-radius:5px;cursor:pointer}
+.st-lamp{animation:st-light 2s steps(2) infinite alternate}.st-patron{animation:st-idle 2.4s steps(2) infinite}.st-cloud{animation:st-drift 15s steps(10) infinite alternate}
+@keyframes st-light{from{opacity:.68}to{opacity:1}}@keyframes st-idle{0%,85%,100%{transform:translate(0,0)}90%,95%{transform:translate(0,-1px)}}@keyframes st-drift{to{transform:translateX(7px)}}
+.st-still :is(.st-lamp,.st-patron,.st-cloud){animation:none}
+.st-brand-mark,.st-cat-portrait,.st-hero-portrait,.st-map-landscape{image-rendering:pixelated;object-fit:contain;vertical-align:middle}
+.st-world-map{position:relative;isolation:isolate;overflow:hidden;min-height:350px;max-height:640px;aspect-ratio:3/6;border-radius:10px;background:#111837;border:1px solid #4d4369}
+.st-map-landscape{z-index:-1;position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.st-map-path{display:grid;align-content:space-evenly;justify-items:center;position:absolute;inset:6% 6% 7%;gap:.25rem}
+.st-map-path::before{content:'';position:absolute;z-index:-1;left:55%;top:5%;bottom:7%;border-left:2px dashed #e2c6fc85;transform:rotate(-9deg)}
+.st-map-node{border:0;background:transparent;display:flex;align-items:center;flex-direction:column;justify-content:center;transform:translateX(calc((var(--node) - 1.5) * 11px));color:#171426;font:bold .77rem/1.2 system-ui}
+button.st-map-node{cursor:pointer}
+.st-map-node>span+span{background:#e8bc83;border:1px solid #fff0be;box-shadow:0 2px #684653;padding:.16rem .4rem;clip-path:polygon(5% 0,95% 0,100% 20%,100% 80%,95% 100%,5% 100%,0 80%,0 20%)}
+.st-map-glyph{display:grid;place-items:center;border:2px solid #b5a1df;background:#262444ee;color:#f9dc89;font-weight:900;font-size:1.04rem;width:38px;height:38px;border-radius:50%;box-shadow:0 0 0 3px #201c3a,0 0 14px #9f78ec62}
+.node-marketing .st-map-glyph{border-color:#ffbf47;color:#ffbf47;box-shadow:0 0 0 3px #4e2945,0 0 16px #ff9a4f83}
+.node-python .st-map-glyph,.node-sql .st-map-glyph{color:#92c6fd}
+.st-map-node:is(:hover,:focus-visible) .st-map-glyph{outline:2px solid #fff0c0;outline-offset:4px}
+.st-map-hero{position:absolute;bottom:2%;left:-6%;width:43%;height:auto;pointer-events:none;filter:drop-shadow(3px 4px #1a1637)}
+@media(max-width:600px){.st-world-map{min-height:250px;aspect-ratio:7/5}.st-map-path{inset:9% 5%;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(2,1fr)}.st-map-path::before{display:none}.st-map-hero{width:24%;left:0}.st-hotspot{width:clamp(36px,10.5%,44px);min-height:36px}.st-hotspot-cash{left:49%!important;top:48%!important}.st-hotspot-sign{top:23%!important}}
+@media(prefers-reduced-motion:reduce){.st-lamp,.st-patron,.st-cloud{animation:none}}
+.st-character-preview{display:inline-block;max-width:100%;height:auto;vertical-align:middle;background:transparent}
+.st-hero-portrait.st-avatar-large{width:112px;height:auto;max-width:36vw}

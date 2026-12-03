@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 360" shape-rendering="crispEdges">
+<defs>
+ <linearGradient id="sky" x2="0%" y2="100%"><stop stop-color="#151537"/><stop offset=".54" stop-color="#3b4684"/><stop offset="1" stop-color="#69599b"/></linearGradient>
+ <g id="cloud"><path fill="#554d90" d="M0 10h8V6h10V2h15V0h13v3h9v3h12v5h9v2H0z"/><path fill="#8a79a9" d="M18 7h8V4h15V2h5v3h9v3h10v1H18z"/><path fill="#b9a2c6" d="M26 5h10V3h8v1H33v2h-7z"/></g>
+ <g id="island">
+  <path fill="#292541" d="M3 19h8v-5h19V9h45v4h20v7h12v7h-5v7h-8v10H80v12h-9v10h-8v12h-7V68h-7V61H36V49H26V37H13v-9H3z"/>
+  <path fill="#5a496b" d="M13 25h18v6h16v6h14v8h14v8H64v16h-5v-6h-8v-9H39v-9H29v-8H17v-6h-4z"/>
+  <path fill="#51426b" d="M61 35h34v5H83v13H72v9h-5V49h-6z"/><path fill="#71628a" d="M29 32h10v6h8v4h-4v-3h-7v-4h-7zm46 10h6v4h-6zm-15 9h6v4h-6z"/>
+  <path fill="#497551" d="M3 18h8v-5h19V8h45v4h20v7h12v8h-5v5h-9v3H81v-3H70v6H58v-4H44v-4H31v3H18v-6H3z"/>
+  <path fill="#78a75b" d="M9 17h17v-5h47v3h19v5h10v4H82v-3H65v5H53v-4H34v5H19v-5H9z"/>
+  <path fill="#a2bc67" d="M29 12h25v3H32v2H19v-2h10zm34 5h29v3H63zm-27 4h19v3H36z"/>
+  <path fill="#437394" d="M77 22h12v11h-2v28h2v13H74V62h3z"/><path fill="#68bace" d="M80 24h6v13h-2v39h-5V58h1z"/><path fill="#9cd6de" d="M82 34h2v23h-2zm-1 27h2v12h-2z"/>
+  <path fill="#73a859" d="M18 18h9v-7h4v-4h5v4h4v6H28v3H18zm71 4V12h4v-6h5v6h4v10z"/>
+  <path fill="#abbd5f" d="M29 11h3V8h4v4h-2v5h-5zm66 1h2V8h2v8h-4z"/>
+ </g>
+ <g id="tower"><path fill="#52445d" d="M1 22h5v-9h3V6h4V1h2v5h4v7h3v9h5v4h-3v26H5V27H1z"/><path fill="#b5968b" d="M8 24h13v25H8z"/><path fill="#d2af8d" d="M8 24h5v25H8z"/><path fill="#854861" d="M5 22h3v-8h3V8h3V3h1v5h3v6h3v8h4v3H5z"/><path fill="#d17d83" d="M10 19v-5h2V9h2v11H9z"/><path fill="#ffe1a3" d="M11 30h3v5h-3zm5 9h3v5h-3z"/><path fill="#ffc28a" d="M14 1h2v7h-2zm2 0h8v3h-8z"/></g>
+ <g id="house"><path d="M1 21h5v-6h7v-5h8V5h7v5h7v5h7v6h5v4H1z" fill="#6c3e62"/><path d="M8 22h33v25H8z" fill="#9f7985"/><path d="M9 25h6v22H9zm24 1h6v3h-6z" fill="#c89887"/><path d="M6 22h35v3H6z" fill="#bc7182"/><path d="M15 30h6v7h-6zm16 0h6v7h-6z" fill="#f3bd89"/><path d="M25 35h7v12h-7z" fill="#4a3657"/></g>
+ <g id="tree"><path d="M6 20h3v10H6Z" fill="#78575b"/><path d="M5 4h4v3h3v6h3v8H0v-8h3V7h2z" fill="#4b855e"/><path d="M6 6h3v7h2v4H4v-5h2z" fill="#80a968"/></g>
+ <g id="star"><path fill="#d0a6d9" d="M2 0h1v5H2zM0 2h5v1H0z"/></g>
+</defs>
+<path fill="url(#sky)" d="M0 0h180v360H0z"/>
+<path fill="#292b5e" d="M0 125h8v-9h8v-7h12v-8h10v9h10v6H28v7H12v8H0zm138-81h11v-8h11v-8h20v12h-16v7h-12v5h-14zm-62-8h10v-6h8v-7h11v-6h8v6h8v6h-10v7H93v5H76z"/>
+<path fill="#654e8d" d="M0 143h22v-6h16v-7h17v-8h14v8h14v6h23v5h18v-7h22v-8h24v-7h10v70H0Z" opacity=".52"/>
+<path fill="#322e60" d="M0 238h20v-22h13v-14h14v-26h14v-14h9v16h11v25h14v15h13v17h12v-17h11v-21h13v-16h10v-14h11v20h11v15h4v158H0Z"/>
+<path fill="#453e77" d="M0 281h19v-20h15v-16h10v-18h12v16h14v20h17v12h22v-18h14v-13h10v-21h9v-6h8v17h11v11h19v115H0z"/>
+<path fill="#545189" d="M0 308h22v-11h19v-16h21v-11h14v-10h10v9h14v10h16v18h27v-11h13v-9h24v83H0z"/>
+<g opacity=".8"><use href="#star" x="9" y="13"/><use href="#star" x="150" y="24"/><use href="#star" x="56" y="18"/><use href="#star" x="111" y="12"/><use href="#star" x="31" y="63"/><use href="#star" x="155" y="80"/><use href="#star" x="11" y="169"/><use href="#star" x="149" y="177"/><use href="#star" x="54" y="84"/><use href="#star" x="129" y="155"/></g>
+<use href="#cloud" x="-14" y="69"/><use href="#cloud" x="118" y="57"/><use href="#cloud" x="133" y="113"/><use href="#cloud" x="-24" y="132"/><use href="#cloud" x="-18" y="181"/><use href="#cloud" x="125" y="230"/><use href="#cloud" x="-28" y="264"/><use href="#cloud" x="56" y="327"/><use href="#cloud" x="134" y="323"/>
+<g transform="translate(24 65) scale(1.05)"><use href="#island"/><use href="#tower" x="28" y="-30"/><use href="#house" x="46" y="-23"/><use href="#tower" x="63" y="-44"/><use href="#tree" x="15" y="-9"/><use href="#tree" x="78" y="-11"/></g>
+<g transform="translate(61 150) scale(.93)"><use href="#island"/><use href="#house" x="33" y="-28"/><use href="#tree" x="23" y="-12"/><use href="#tree" x="61" y="-15"/></g>
+<g transform="translate(22 225) scale(1.1)"><use href="#island"/><use href="#tower" x="61" y="-32"/><use href="#house" x="23" y="-28"/><use href="#tree" x="16" y="-10"/><use href="#tree" x="81" y="-9"/></g>
+<g transform="translate(74 305) scale(.92)"><use href="#island"/><use href="#house" x="33" y="-25"/><use href="#tree" x="20" y="-11"/><use href="#tree" x="75" y="-13"/></g>
+<path fill="#161c39" d="M0 348h8v-7h9v-6h8v-9h8v9h7v7h9v7h10v11H0zM148 360v-13h11v-10h9v-9h12v32z"/>
+</svg>

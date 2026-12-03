@@ -1,0 +1,25 @@
+.st-offline-cafe{margin-block:1rem;min-width:0}
+.st-offline-cafe :is(h2,h3,p,strong,small,dt,dd,summary){overflow-wrap:anywhere}
+.st-oc-scene{min-width:0;margin-block:.6rem;pointer-events:none}
+.st-oc-scene .st-scene-caption button{display:none}
+.st-oc-numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin-block:.65rem}
+.st-oc-numbers>div,.st-oc-chapter,.st-oc-latest,.st-oc-confirm{min-width:0;border:1px solid #635475;border-radius:8px;padding:.55rem;background:#222643}
+.st-oc-numbers dt{color:#c6bddc;font-size:.81rem}
+.st-oc-numbers dd{margin:0;color:#ffe8b7;font-weight:700}
+.st-oc-latest,.st-oc-chapter,.st-oc-confirm,.st-oc-history{margin-block:.65rem}
+.st-oc-chapter fieldset{margin:.65rem 0;min-width:0;border:1px solid #67577f;border-radius:7px;padding:.55rem}
+.st-oc-chapter legend{padding-inline:.25rem;font-weight:700;color:#ffe5a7}
+.st-oc-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem}
+.st-oc-choice{display:flex;align-items:flex-start;gap:.45rem;min-width:0;min-height:44px;padding:.5rem;border:1px solid #615477;border-radius:6px;cursor:pointer;background:#202440}
+.st-oc-choice:has(input:checked){border-color:#ffbf47;background:#392a49}
+.st-oc-choice:focus-within{outline:2px solid #fff0c4;outline-offset:2px}
+.st-oc-choice input{width:1rem;height:1rem;min-width:1rem;margin:.13rem 0 0;accent-color:#ffbf47}
+.st-oc-choice span,.st-oc-choice small{display:block;min-width:0}
+.st-oc-choice small{color:#d4cae4;margin-top:.25rem}
+.st-offline-cafe :is(.gold-button,.secondary-button){min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.st-oc-confirm{background:#372942;border-color:#ad855b}
+.st-oc-warning,.st-oc-feedback{border:1px solid currentColor;border-radius:7px;padding:.45rem .55rem}
+.st-oc-warning{color:#ffc49c;background:#3a2a3a}
+.st-oc-feedback{color:#beefc7;background:#273a42}
+.st-oc-history ol{max-height:24rem;overflow:auto;padding-inline-start:1.55rem}
+@media(max-width:600px){.st-oc-choices{grid-template-columns:minmax(0,1fr)}}

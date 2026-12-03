@@ -1,0 +1,22 @@
+.specialty-scene{margin:0;width:100%;min-width:0;overflow:hidden;border:1px solid #625477;border-radius:10px;background:#1a2037}
+.specialty-view{position:relative}
+.specialty-view>svg{display:block;width:100%;height:auto}
+.specialty-location{position:absolute;top:.42rem;left:.55rem;color:#ffe9be;letter-spacing:.13em;font-weight:700;font-size:clamp(.65rem,1.3vw,.78rem);margin:0}
+.specialty-location span{color:#ffbf47}
+.specialty-hotspot{--x:20%;--y:56%;position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);display:grid;place-items:center;min-width:44px;width:clamp(44px,8%,54px);aspect-ratio:1;padding:0;border:2px solid #ffbf47;border-radius:8px;color:#ffe9be;background:#1a2039ef;box-shadow:0 0 0 2px #33233c,0 0 12px #f49b4d65;font:800 clamp(1.05rem,3vw,1.55rem)/1 system-ui;cursor:pointer;touch-action:manipulation;z-index:2}
+.specialty-point-data{--x:62%;--y:42%}.specialty-point-help{--x:84%;--y:65%}
+.specialty-uxui .specialty-point-data,.specialty-product-manager .specialty-point-data{--x:51%;--y:39%}
+.specialty-devops .specialty-point-data{--x:66%;--y:39%}
+.specialty-security .specialty-point-data{--x:57%;--y:38%}
+.specialty-hotspot:is(:hover,:focus-visible){outline:2px solid #fff0c4;outline-offset:3px;background:#543755;z-index:5}
+.specialty-label{display:none;position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);width:max-content;max-width:122px;white-space:normal;background:#181b36;border:1px solid #ffbf47;border-radius:5px;color:#fff4cf;padding:.35rem .5rem;font:600 .75rem/1.2 system-ui}
+.specialty-hotspot:is(:hover,:focus-visible) .specialty-label{display:block}
+.specialty-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center;gap:1px;background:#4c4664;border-top:1px solid #685475}
+.specialty-stats>span{display:grid;align-content:center;min-width:0;gap:.22rem;padding:.45rem .3rem;background:#231f37}
+.specialty-stats small{color:#bfc0d6;line-height:1.2;overflow-wrap:anywhere}
+.specialty-stats strong{color:#ffe8b1;line-height:1.2;overflow-wrap:anywhere}
+.specialty-signal{animation:specialty-pulse 2s steps(2) infinite alternate}
+@keyframes specialty-pulse{from{opacity:.64}to{opacity:1}}
+.specialty-still .specialty-signal{animation:none}
+@media(max-width:600px){.specialty-stats>span{font-size:.875rem}}
+@media(prefers-reduced-motion:reduce){.specialty-signal{animation:none}}
