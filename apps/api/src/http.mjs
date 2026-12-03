@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { hashPassword, verifyPassword, createToken } from './password.mjs';
 import { Problem } from './problems.mjs';
+import { createTechWorld, jobByTrack, isAltMarketing, requiresMarketingExperience, readTechDecision, prepareTechAdvance } from './tech.mjs';
 const prefix = '/api/v1';
 const cookieName = 'skilltools_session';
 const sessionAge = 7 * 86400;
@@ -50,18 +51,27 @@ async function body(req) {
   return parsed;
 }
 
+function validEmail(input) {
+  const email = typeof input === 'string' ? input.trim().toLowerCase() : '';
+  return email.length <= 254 && /^[^\s@\x00-\x1f<>,";:]+@[^\s@\x00-\x1f<>,";:]+\.[^\s@\x00-\x1f<>,";:]+$/u.test(email) ? email : null;
+}
 function credentials(data) {
-  const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+  const email = validEmail(data.email);
   const password = data.password;
-  if (email.length > 254 || !/^[^\s@\x00-\x1f]+@[^\s@\x00-\x1f]+\.[^\s@\x00-\x1f]+$/u.test(email))
-    throw invalid('Введи корректный адрес электронной почты.');
-  if (typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 128)
-    throw invalid('Пароль должен содержать не менее 8 символов и занимать не больше 128 байт.');
+  if (!email) throw invalid('Введи корректный адрес электронной почты.');
+  assertPassword(password);
   return { email, password };
 }
+const invalidMailToken = () => new Problem(400,'LINK_INVALID','Ссылка недействительна или устарела. Запроси новую.');
 
-function readProfile(value) {
-  const profile = { name: 'Путешественник', profession: 'marketing', campaign: 'cafe' };
+function assertPassword(password) {
+  if (typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 128)
+    throw invalid('Пароль должен содержать не менее 8 символов и занимать не больше 128 байт.');
+}
+
+function readProfile(value, trackId) {
+  const profession = isAltMarketing(trackId) ? 'marketing' : trackId;
+  const profile = { name: 'Путешественник', profession, campaign: jobByTrack[trackId] };
   if (value === undefined) return profile;
   if (!object(value)) throw invalid('Профиль героя должен быть объектом.');
   for (const key of ['name','avatar','appearance','hair','hairColor','clothing','goal','level','profession','campaign']) {
@@ -70,7 +80,7 @@ function readProfile(value) {
       throw invalid('Проверь настройки героя.');
     if (value[key].trim()) profile[key] = value[key].trim();
   }
-  if (profile.profession !== 'marketing' || profile.campaign !== 'cafe')
+  if (profile.profession !== profession || profile.campaign !== jobByTrack[trackId])
     throw invalid('Эта учебная кампания пока не открыта.');
   return profile;
 }
@@ -91,13 +101,34 @@ function limiter({ maxRequests, windowMs, maxEntries = 10000 }) {
     if (++before.count > maxRequests) throw new Problem(429, 'RATE_LIMIT', 'Слишком много запросов. Попробуй позже.');
   };
 }
-export function createApi({ store, engine, appOrigin, secureCookies = false, log = console.error }) {
+export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
   if (!store || !engine) throw new Error('store and engine are required');
   if (appOrigin && new URL(appOrigin).origin !== appOrigin) throw new Error('APP_ORIGIN must be an origin with no trailing slash');
   if (secureCookies && !appOrigin?.startsWith('https://')) throw new Error('Production requires an HTTPS APP_ORIGIN');
+  if (verificationRequired && !emailActions) throw new Error('Email verification requires complete SMTP settings');
+  const limitEmail = limiter({ maxRequests: 20, windowMs: 60_000 });
+  const limitToken = limiter({ maxRequests: 20, windowMs: 60_000 });
   const limitAuth = limiter({ maxRequests: 15, windowMs: 60_000 });
   const limitAccount = limiter({ maxRequests: 10, windowMs: 60_000 });
   const limitWrites = limiter({ maxRequests: 60, windowMs: 60_000 });
+  const limitSensitive = limiter({ maxRequests: 10, windowMs: 60_000 });
+  const limitLabAttempts = limiter({ maxRequests: 15, windowMs: 60_000 });
+  let activeGraders = 0;
+  async function checkLab(userId, trackId, chapterId, source) {
+    if (typeof gradeTech !== 'function')
+      throw new Problem(503,'GRADER_UNAVAILABLE','Проверка кода недоступна. Попробуй чуть позже.');
+    if (activeGraders >= 4)
+      throw new Problem(503,'GRADER_BUSY','Проверка кода занята. Попробуй чуть позже.');
+    limitLabAttempts(userId);
+    activeGraders += 1;
+    try {
+      return await gradeTech(trackId, chapterId, source);
+    } catch (error) {
+      if (error?.name === 'GraderUnavailable' || error?.constructor?.name === 'GraderUnavailable')
+        throw new Problem(503,'GRADER_UNAVAILABLE','Проверка кода недоступна. Попробуй чуть позже.');
+      throw error;
+    } finally { activeGraders -= 1; }
+  }
   return createServer({ headersTimeout: 8000, requestTimeout: 10_000, maxHeaderSize: 8192 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -109,8 +140,31 @@ export function createApi({ store, engine, appOrigin, secureCookies = false, log
       const method = req.method;
       if (method === 'GET' && path === prefix + '/health') return json(res, 200, { ok: true });
       if (!path.startsWith(prefix + '/')) throw notFound();
-      if (method !== 'GET' && method !== 'POST') throw new Problem(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
-      if (method === 'POST') authorizeOrigin(req, appOrigin);
+      const adminPath = path === prefix + '/admin' || path.startsWith(prefix + '/admin/');
+      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE' && !(adminPath && method === 'PATCH'))
+        throw new Problem(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
+      if (method !== 'GET') authorizeOrigin(req, appOrigin);
+      if (method === 'GET' && path === prefix + '/auth/capabilities')
+        return json(res,200,{emailActions:Boolean(emailActions),verificationRequired});
+      if (method === 'POST' && (path === prefix + '/auth/forgot-password' || path === prefix + '/auth/resend-verification')) {
+        limitEmail(req.socket.remoteAddress ?? 'unknown');
+        const email = validEmail((await body(req)).email);
+        if (email) emailActions?.request(email,path.endsWith('/forgot-password') ? 'reset' : 'verify');
+        return json(res,202,{accepted:true});
+      }
+      if (method === 'POST' && (path === prefix + '/auth/verify-email' || path === prefix + '/auth/reset-password')) {
+        limitToken(req.socket.remoteAddress ?? 'unknown');
+        const {token,newPassword} = await body(req);
+        if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw invalidMailToken();
+        const reset = path.endsWith('/reset-password');
+        if (reset) {
+          assertPassword(newPassword);
+          if (!await store.hasEmailAction(token,'reset')) throw invalidMailToken();
+          await store.consumeEmailAction(token,'reset',await hashPassword(newPassword));
+          cookie(res,'',secureCookies);
+        } else await store.consumeEmailAction(token,'verify');
+        return json(res,204);
+      }
       if (method === 'POST' && (path === prefix + '/auth/register' || path === prefix + '/auth/login')) {
         limitAuth(req.socket.remoteAddress ?? 'unknown');
         const { email, password } = credentials(await body(req));
@@ -120,12 +174,13 @@ export function createApi({ store, engine, appOrigin, secureCookies = false, log
         let user;
         if (path.endsWith('/register')) {
           user = await store.createUser(email, await hashPassword(password), token, expiry);
+          emailActions?.request(email,'verify');
         } else {
           const knownUser = await store.userByEmail(email);
           const valid = await verifyPassword(password, knownUser?.password_hash);
           if (!knownUser || !valid) throw new Problem(401, 'BAD_CREDENTIALS', 'Неверный адрес или пароль.');
           user = { id: knownUser.id, email: knownUser.email };
-          await store.createSession(user.id, token, expiry);
+          await store.createSession(user.id, token, expiry, knownUser.password_hash);
         }
         const previousToken = sessionToken(req);
         if (previousToken) await store.deleteSession(previousToken);
@@ -140,12 +195,73 @@ export function createApi({ store, engine, appOrigin, secureCookies = false, log
       }
       const user = token ? await store.userBySession(token) : null;
       if (!user) throw unauthorized();
-      if (method === 'POST') limitWrites(user.id);
-      if (method === 'GET' && path === prefix + '/me') return json(res, 200, user);
+      if (method !== 'GET') limitWrites(user.id);
+      if (adminPath && admin) {
+        const hasBody = (method === 'POST' || method === 'PATCH')
+          && (Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding']);
+        const answer = await admin.handle({user,method,path:path.slice(prefix.length),body:hasBody ? await body(req) : {}});
+        if (!answer) throw notFound();
+        return json(res,answer.status,answer.data);
+      }
+      if (method === 'GET' && path === prefix + '/me')
+        return json(res,200,{id:user.id,email:user.email,emailVerified:Boolean(user.email_verified_at),verificationRequired});
+      if (method === 'GET' && path === prefix + '/auth/sessions')
+        return json(res,200,await store.listSessions(user.id,token));
+      const sessionRoute = path.slice(prefix.length).match(/^\/auth\/sessions\/([^/]+)$/);
+      if (method === 'DELETE' && sessionRoute && idRegex.test(sessionRoute[1])) {
+        if (await store.revokeSession(user.id,sessionRoute[1],token)) cookie(res,'',secureCookies);
+        return json(res,204);
+      }
+      if (method === 'POST' && path === prefix + '/me/export') {
+        limitSensitive(user.id);
+        return json(res,200,await store.exportAccount(user.id));
+      }
+      if ((method === 'POST' && path === prefix + '/auth/change-password') || (method === 'DELETE' && path === prefix + '/me')) {
+        limitSensitive(user.id);
+        const {currentPassword,newPassword} = await body(req);
+        assertPassword(currentPassword);
+        const change = method === 'POST';
+        if (change) {
+          assertPassword(newPassword);
+          if (currentPassword === newPassword) throw invalid('Новый пароль должен отличаться от текущего.');
+        }
+        const knownUser = await store.userByEmail(user.email);
+        if (!await verifyPassword(currentPassword,knownUser?.password_hash) || knownUser?.id !== user.id)
+          throw new Problem(401,'BAD_CURRENT_PASSWORD','Текущий пароль неверен.');
+        if (change) {
+          const newToken = createToken();
+          const expiry = new Date(Date.now() + sessionAge * 1000);
+          await store.changePassword(user.id,knownUser.password_hash,await hashPassword(newPassword),newToken,expiry);
+          cookie(res,newToken,secureCookies);
+        } else {
+          await store.deleteAccount(user.id,knownUser.password_hash);
+          cookie(res,'',secureCookies);
+        }
+        return json(res,204);
+      }
+      const relativePath = path.slice(prefix.length);
+      const worldsPath = relativePath === '/worlds' || relativePath.startsWith('/worlds/');
+      if (worldsPath && verificationRequired && !user.email_verified_at)
+        throw new Problem(403,'EMAIL_NOT_VERIFIED','Подтверди почту, чтобы открыть свой игровой мир.');
+      if (checkpoints && /^\/worlds\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/(?:snapshots|restore)$/i.test(relativePath)) {
+        const answer = await checkpoints({user,method,path:relativePath,body:method === 'POST' ? await body(req) : {}});
+        if (!answer) throw notFound();
+        return json(res,answer.status,answer.data);
+      }
       if (method === 'GET' && path === prefix + '/worlds') return json(res, 200, await store.listWorlds(user.id));
       if (method === 'POST' && path === prefix + '/worlds') {
-        const profile = readProfile((await body(req)).profile);
-        return json(res, 201, await store.createWorld(user.id, profile, engine.initialWorld()));
+        const { profile: profileInput, trackId = 'marketing' } = await body(req);
+        if (typeof trackId !== 'string' || !Object.hasOwn(jobByTrack,trackId)) throw invalid('Профессия пока недоступна.');
+        const profile = readProfile(profileInput, trackId);
+        if (requiresMarketingExperience(trackId) && !await store.hasAdvancedMarketingEligibility(user.id))
+          throw new Problem(403,'CAMPAIGN_LOCKED','Чтобы открыть эту вакансию, дойди до пятой главы кофейни «Зерно» и сыграй хотя бы четыре недели или заверши кампанию.');
+        let state;
+        if (trackId === 'marketing') state = engine.initialWorld();
+        else if (isAltMarketing(trackId)) {
+          const {createMarketingWorld} = await import('../../../packages/marketing-worlds/index.mjs');
+          state = createMarketingWorld(trackId);
+        } else state = createTechWorld(trackId);
+        return json(res, 201, await store.createWorld(user.id, profile, state));
       }
       const worldRoute = path.slice(prefix.length).match(/^\/worlds\/([^/]+)(?:\/(state|advance))?$/);
       if (worldRoute && idRegex.test(worldRoute[1])) {
@@ -158,6 +274,32 @@ export function createApi({ store, engine, appOrigin, secureCookies = false, log
           if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))
             throw invalid('Некорректный ключ запроса.');
           if (!object(decision)) throw invalid('Нужно указать решение.');
+          const worldId = worldRoute[1];
+          const identified = await store.getWorld(user.id, worldId);
+          const trackId = identified.state.trackId;
+          if (trackId && isAltMarketing(trackId)) {
+            const action = readTechDecision(decision);
+            if (action.source !== undefined) throw invalid('Для этого эпизода требуется только рабочее решение.');
+            const {advanceMarketingWorld} = await import('../../../packages/marketing-worlds/index.mjs');
+            const evaluate = (state,input) => {
+              try { return advanceMarketingWorld(state,input); }
+              catch (error) {
+                if (error instanceof RangeError || error instanceof TypeError)
+                  throw invalid(String(error.message).slice(0,250));
+                throw error;
+              }
+            };
+            return json(res,200,await store.advanceWorld(user.id,worldId,expectedVersion,idempotencyKey,action.receipt,evaluate));
+          }
+          if (trackId && trackId !== 'marketing') {
+            const action = readTechDecision(decision);
+            const { world, replay } = await store.readAdvance(user.id, worldId, expectedVersion, idempotencyKey, action.receipt);
+            if (replay) return json(res, 200, replay);
+            const next = await prepareTechAdvance(world.state, action, (...args) => checkLab(user.id, ...args));
+            // The checked version cannot be overwritten by a concurrent turn.
+            // Recheck the receipt and lock/commit only here, after the grader exits.
+            return json(res, 200, await store.advanceWorld(user.id, worldId, expectedVersion, idempotencyKey, action.receipt, () => next));
+          }
           const evaluate = (state, input) => {
             try { return engine.advanceWorld(state, input); }
             catch (err) {
@@ -166,12 +308,12 @@ export function createApi({ store, engine, appOrigin, secureCookies = false, log
               throw err;
             }
           };
-          return json(res, 200, await store.advanceWorld(user.id, worldRoute[1], expectedVersion, idempotencyKey, decision, evaluate));
+          return json(res, 200, await store.advanceWorld(user.id, worldId, expectedVersion, idempotencyKey, decision, evaluate));
         }
       }
       throw notFound();
     } catch (error) {
-      if (error instanceof Problem) return json(res, error.status, { code: error.code, error: error.message });
+      if (error instanceof Problem) return json(res, error.status, { ...error.details, code: error.code, error: error.message });
       log(`Unhandled API error (${error?.name ?? 'unknown'})`);
       return json(res, 500, { code: 'INTERNAL', error: 'Ошибка сервера. Попробуй ещё раз.' });
     }

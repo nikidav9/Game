@@ -10,3 +10,7 @@ playwright-report/
 .DS_Store
 
 /docs/SPEC.md
+
+__pycache__/
+*.py[cod]
+/local-backups/

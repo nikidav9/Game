@@ -13,6 +13,27 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+  runner:
+    build:
+      context: .
+      dockerfile: infrastructure/runner.Dockerfile
+    environment:
+      RUNNER_HOST: 0.0.0.0
+      RUNNER_PORT: 3100
+    networks: [grading]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
   api:
     build:
       context: .
@@ -22,8 +43,15 @@ services:
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-skilltools}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-skilltools}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5173}
+      GRADER_URL: http://runner:3100
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_URL: ${SMTP_URL:-}
+      REQUIRE_VERIFIED_EMAIL: ${REQUIRE_VERIFIED_EMAIL:-0}
+    networks: [default, grading]
     depends_on:
       db:
+        condition: service_healthy
+      runner:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -41,3 +69,7 @@ services:
         condition: service_healthy
 volumes:
   pg-data:
+
+networks:
+  grading:
+    internal: true

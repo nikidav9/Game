@@ -36,6 +36,23 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm test
+      - run: python3 -I -S -B packages/tech-grade/python/test_grade.py
       - run: node --test infrastructure/*.test.mjs
       - run: npm run migrate -w apps/api
       - run: npm test -w apps/api
+      - name: Complete all starter and supplemental campaigns through the real API
+        env:
+          PORT: '4317'
+          RUNNER_PORT: '4318'
+          GRADER_URL: http://127.0.0.1:4318
+          APP_ORIGIN: http://127.0.0.1:4317
+          SKILLTOOLS_TEST_API: http://127.0.0.1:4317
+        run: |
+          node apps/code-runner/index.mjs & runner=$!
+          node apps/api/src/index.mjs & server=$!
+          trap 'kill "$server" "$runner" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf "$SKILLTOOLS_TEST_API/api/v1/health"; then break; fi
+            sleep 0.3
+          done
+          node tests/tech-campaign-http.mjs
