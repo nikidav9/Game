@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {Problem} from './problems.mjs';
-import {isAuthoredText} from '../../../packages/published-worlds/index.mjs';
+import {isAuthoredText,validatePublishedRequirements} from '../../../packages/published-worlds/index.mjs';
 
 const contentRoles=['content_editor','reviewer','administrator'];
 const draftRoles=['content_editor','administrator'];
@@ -34,7 +34,7 @@ export function validateContentGraph(graph) {
   const nodes=new Map();
   const skills=new Map();
   const npcs=new Set();
-  const items=new Set();
+  const items=new Map();
   if (own(graph,'npcs')) {
     if (!list(graph.npcs)) issues.push('Список персонажей должен содержать не больше 200 записей.');
     else for (const [i,npc] of graph.npcs.entries()) {
@@ -52,11 +52,11 @@ export function validateContentGraph(graph) {
           !Number.isSafeInteger(item.initial) || item.initial<0 || item.initial>10_000) {
         issues.push('Некорректный предмет №'+(i+1)+'. Начальное количество: целое число от 0 до 10000.');
       } else if (items.has(item.id)) issues.push('Повторяется предмет: '+item.id+'.');
-      else items.add(item.id);
+      else items.set(item.id,item);
     }
   }
   for (const [i,node] of graph.nodes.entries()) {
-    if (!simple(node,['id','title','body','terminal','next','skills','effects','npcId','brief','chapterLabel','itemEffects']) || !key(node.id) || !bounded(node.title,160) ||
+    if (!simple(node,['id','title','body','terminal','next','skills','effects','npcId','brief','chapterLabel','itemEffects','requirements']) || !key(node.id) || !bounded(node.title,160) ||
         own(node,'body')&&!isAuthoredText(node.body,5000) ||
         own(node,'terminal')&&typeof node.terminal!=='boolean' ||
         own(node,'next')&&!itemList(node.next) || own(node,'skills')&&!itemList(node.skills)) {
@@ -136,6 +136,7 @@ export function validateContentGraph(graph) {
     visited.add(id);
   };
   for (const id of skills.keys()) visitSkill(id);
+  issues.push(...validatePublishedRequirements({entry:graph.entry,nodes:[...nodes.values()],items:[...items.values()]}));
   return issues.slice(0,20);
 }
 

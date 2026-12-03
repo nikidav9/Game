@@ -18,10 +18,12 @@ const graphFor=(label='Первая',ending='Архив завершён')=>({
   skills:[{id:'audit',title:'Аудит'}],
   nodes:[
     {id:'opening',title:'Вход',body:'Подготовь материалы.',npcId:'mentor',brief:'Нужно открыть архив.',
-      chapterLabel:label+' глава',itemEffects:{pass:1,constructor:0},next:['review']},
+      chapterLabel:label+' глава',itemEffects:{pass:1,constructor:0},next:['review','fallback','end'],
+      requirements:{end:{itemId:'constructor',min:1}}},
     {id:'review',title:'Проверка',body:'Сверь журнал.',npcId:'mentor',chapterLabel:'Документы',
       itemEffects:{pass:-1000,spare:1000,constructor:1},skills:['audit'],next:['opening','end']},
-    {id:'end',title:'Финал',body:ending,npcId:'auditor',brief:'Подведи итоги.',itemEffects:{pass:1},terminal:true}
+    {id:'end',title:'Финал',body:ending,npcId:'auditor',brief:'Подведи итоги.',itemEffects:{pass:1},terminal:true},
+    {id:'fallback',title:'Доступный финал',terminal:true}
   ]
 });
 const initial=graph=>initialPublishedWorld({revisionId:randomUUID(),slug:'authored-parity',title:'Проверка',revision:1,graph});
@@ -112,7 +114,7 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   const turn=(world,optionId,status=200,extra={})=>req('POST','/worlds/'+world.id+'/advance',{
     expectedVersion:world.version,idempotencyKey:randomUUID(),decision:{optionId,...extra}},player,status);
   const catalogue=()=>req('GET','/campaigns/published');
-  const noAuthorData=value=>assert.doesNotMatch(JSON.stringify(value),/graphSnapshot|graphHash|itemEffects/);
+  const noAuthorData=value=>assert.doesNotMatch(JSON.stringify(value),/graphSnapshot|graphHash|itemEffects|"requirements"/);
 
   const graph=graphFor();
   const invalid=mutate(g=>{g.nodes[0].npcId='removed';g.nodes[1].itemEffects.pass=1001;});
@@ -121,6 +123,14 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   assert.match(validation.issues.join(' '),/неизвестного персонажа/);
   assert.match(validation.issues.join(' '),/должно быть целым/);
   await req('POST',path,{slug:scope,title:'Неверная',graph:invalid},editor,400);
+  const allGated=mutate(g=>{
+    g.nodes[0].requirements.fallback={itemId:'constructor',min:1};
+    g.nodes[1].requirements={end:{itemId:'constructor',min:1}};
+  });
+  const denied=(await req('POST',path+'/validate',{graph:allGated},editor)).data;
+  assert.equal(denied.valid,false);
+  assert.match(denied.issues.join(' '),/путь до финала без условий/);
+  await req('POST',path,{slug:scope,title:'Тупик',graph:allGated},editor,400);
   const draft=(await create(graph,'Первая редакция')).data;
   assert.equal(draft.status,'draft');
   assert.deepEqual(draft.graph.npcs,graph.npcs);
@@ -141,9 +151,14 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   assert.equal(old.state.episode.brief,'Нужно открыть архив.');
   assert.equal(old.state.episode.chapterLabel,'Первая глава');
   assert.deepEqual(old.state.inventory.map(i=>[i.id,i.count]),[['pass',3],['spare',9999],['constructor',0]]);
+  const locked=old.state.episode.choices.find(choice=>choice.id==='end');
+  assert.equal(locked.locked,true);
+  assert.deepEqual(locked.requirement,{itemId:'constructor',title:'Редкий знак',min:1,count:0});
+  assert.equal(Object.hasOwn(old.state.episode.choices.find(choice=>choice.id==='fallback'),'locked'),false);
   assert.doesNotMatch(JSON.stringify(old),/Первая ревизор|Архив завершён/);
   await turn(old,'review',400,{itemEffects:{pass:9000}});
-  await turn(old,'end',400);
+  assert.match((await turn(old,'end',400)).data.error,/переход закрыт/);
+  assert.equal((await req('GET','/worlds/'+old.id,undefined,player)).data.version,0);
   old=(await turn(old,'review')).data;
   assert.deepEqual(old.state.report.inventoryChanges.map(i=>[i.id,i.delta,i.count]),
     [['pass',-3,0],['spare',1,10000],['constructor',1,1]]);
@@ -153,6 +168,7 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   noAuthorData(fork);
   old=(await turn(old,'opening')).data;
   assert.deepEqual(old.state.report.inventoryChanges,[]);
+  assert.equal(old.state.episode.choices.find(choice=>choice.id==='end').locked,false);
   old=(await turn(old,'review')).data;
   assert.deepEqual(old.state.report.inventoryChanges,[]);
 
@@ -160,6 +176,8 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   second.npcs[0].name='Другой куратор';
   second.items[0].initial=9;
   second.nodes[2].itemEffects.pass=5;
+  second.nodes[0].requirements.end.min=2;
+  second.nodes[1].itemEffects.constructor=2;
   assert.equal((await transition(draft,'archive',3,admin)).data.status,'archived');
   const replacement=(await create(second,'Вторая редакция')).data;
   await transition(replacement,'submit',0,editor);
@@ -171,6 +189,10 @@ test('authored metadata HTTP + PostgreSQL: review and publish, player effects, i
   assert.equal(current.state.episode.npc,'Другой куратор');
   assert.equal(current.state.episode.chapterLabel,'Вторая глава');
   assert.equal(current.state.inventory[0].count,10);
+  assert.equal(current.state.episode.choices.find(choice=>choice.id==='end').requirement.min,2);
+  old=(await turn(old,'opening')).data;
+  assert.equal(old.state.episode.choices.find(choice=>choice.id==='end').requirement.min,1);
+  assert.equal(old.state.episode.choices.find(choice=>choice.id==='end').locked,false);
   old=(await turn(old,'end')).data;
   assert.equal(old.state.status,'complete');
   assert.equal(old.state.revisionId,draft.id);

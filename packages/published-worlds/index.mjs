@@ -32,12 +32,93 @@ const graphError = message => new RangeError(message);
 const checkIds = value => array(value) && value.every(id) && new Set(value).size === value.length;
 const hash = graph => createHash('sha256').update(JSON.stringify(graph), 'utf8').digest('hex');
 
+/** Shared editor/runtime rules for declarative inventory gates. */
+export function validatePublishedRequirements({entry,nodes,items=[]}) {
+  if (!nodes.some(node=>own(node,'requirements'))) return [];
+  const nodeById=new Map(nodes.map(node=>[node.id,node]));
+  const itemById=new Map(items.map(item=>[item.id,item]));
+  const gates=new Map();
+  const issues=[];
+  for (const node of nodes) {
+    if (!own(node,'requirements')) continue;
+    if(!plain(node.requirements)||Object.keys(node.requirements).length>MAX_ELEMENTS) {
+      issues.push('Условия узла '+node.id+' должны быть объектом с идентификаторами переходов.');
+      continue;
+    }
+    const outgoing=new Set(node.next??[]);
+    const required=new Map();
+    for(const [to,rule] of Object.entries(node.requirements)) {
+      if(!id(to)||!outgoing.has(to)||!nodeById.has(to)) {
+        issues.push('Условие узла '+node.id+' ссылается на несуществующий исходящий переход.');
+      } else if(!only(rule,['itemId','min'])||!id(rule.itemId)||!itemById.has(rule.itemId)) {
+        issues.push('Условие перехода '+node.id+' → '+to+' должно ссылаться на объявленный предмет.');
+      } else if(!Number.isSafeInteger(rule.min)||rule.min<1||rule.min>ITEM_LIMIT) {
+        issues.push('Минимум для перехода '+node.id+' → '+to+' должен быть целым числом от 1 до 10000.');
+      } else {
+        required.set(to,rule);
+      }
+    }
+    gates.set(node.id,required);
+  }
+  if(issues.length) return issues;
+  if(![...gates.values()].some(outgoing=>outgoing.size)) return [];
+
+  const reverse=new Map(nodes.map(node=>[node.id,[]]));
+  const freeReverse=new Map(nodes.map(node=>[node.id,[]]));
+  for(const node of nodes) for(const to of node.next??[]) {
+    if(!nodeById.has(to)) continue;
+    reverse.get(to).push(node.id);
+    if(!gates.get(node.id)?.has(to)) freeReverse.get(to).push(node.id);
+  }
+  const visit=(roots,edges)=>{
+    const seen=new Set(),pending=[...roots];
+    while(pending.length) {
+      const current=pending.pop();
+      if(seen.has(current)||!nodeById.has(current))continue;
+      seen.add(current);
+      for(const to of edges(current)) pending.push(to);
+    }
+    return seen;
+  };
+  const guaranteed=visit(nodes.filter(node=>node.terminal).map(node=>node.id),node=>freeReverse.get(node));
+  for (const node of nodes) {
+    if (!node.terminal&&!guaranteed.has(node.id))
+      issues.push('Из узла '+node.id+' нужен путь до финала без условий на предметы.');
+  }
+
+  // This is an upper bound, not a promise that a gate can be opened on every
+  // playthrough. Ignore losses and all other gates, count a reward at most
+  // once, and do not count rewards that require the same edge to be crossed
+  // first (or lie on nodes from which the source cannot be reached).
+  for(const [from,required] of gates) for(const [to,{itemId,min}] of required) {
+    const initialEffects=nodeById.get(entry)?.itemEffects;
+    const openingDelta=plain(initialEffects)&&own(initialEffects,itemId)&&Number.isSafeInteger(initialEffects[itemId])?initialEffects[itemId]:0;
+    let upper=Math.max(0,Math.min(ITEM_LIMIT,itemById.get(itemId).initial+openingDelta));
+    if(upper>=min)continue;
+    const reachable=visit([entry],node=>(nodeById.get(node).next??[]).filter(next=>node!==from||next!==to));
+    const canReturn=visit([from],node=>reverse.get(node).filter(previous=>previous!==from||node!==to));
+    for(const nodeId of reachable) {
+      if(nodeId===entry||!canReturn.has(nodeId)) continue;
+      const effects=nodeById.get(nodeId).itemEffects;
+      const delta=plain(effects)&&own(effects,itemId)?effects[itemId]:0;
+      if(Number.isSafeInteger(delta)&&delta>0)upper=Math.min(ITEM_LIMIT,upper+delta);
+      if(upper>=min)break;
+    }
+    if(upper<min)issues.push('Для перехода '+from+' → '+to+' нельзя собрать нужное количество предметов до первого прохода.');
+  }
+  return issues;
+}
+
 function freezeGraph(graph) {
   for (const node of graph.nodes) {
     Object.freeze(node.next);
     Object.freeze(node.skills);
     if (own(node,'effects')) Object.freeze(node.effects);
     if (own(node,'itemEffects')) Object.freeze(node.itemEffects);
+    if (own(node,'requirements')) {
+      Object.values(node.requirements).forEach(Object.freeze);
+      Object.freeze(node.requirements);
+    }
     Object.freeze(node);
   }
   for (const skill of graph.skills) {
@@ -90,7 +171,7 @@ function snapshotPublishedGraph(graph) {
     }
   }
   for (const raw of graph.nodes) {
-    if (!only(raw,['id','title','body','terminal','next','skills','effects','npcId','brief','chapterLabel','itemEffects']) || !id(raw.id) || !bounded(raw.title,160) ||
+    if (!only(raw,['id','title','body','terminal','next','skills','effects','npcId','brief','chapterLabel','itemEffects','requirements']) || !id(raw.id) || !bounded(raw.title,160) ||
         own(raw,'body') && !isAuthoredText(raw.body,5000) ||
         own(raw,'terminal') && typeof raw.terminal !== 'boolean' ||
         own(raw,'next') && !checkIds(raw.next) || own(raw,'skills') && !checkIds(raw.skills) ||
@@ -175,6 +256,16 @@ function snapshotPublishedGraph(graph) {
     checked.add(skillId);
   };
   for (const skill of skills) prerequisites(skill.id);
+  const requirementIssues=validatePublishedRequirements({entry:graph.entry,nodes:graph.nodes,items});
+  if(requirementIssues.length)throw graphError(requirementIssues[0]);
+  for (const [index,raw] of graph.nodes.entries()) {
+    if (!own(raw,'requirements')) continue;
+    const node=nodes[index];
+    node.requirements=Object.fromEntries(node.next.filter(to=>own(raw.requirements,to)).map(to=>{
+      const {itemId,min}=raw.requirements[to];
+      return [to,{itemId,min}];
+    }));
+  }
   const snapshot={entry:graph.entry,nodes,skills};
   // Keep old pins byte-for-byte identical when legacy graphs have no new declarations.
   if (own(graph,'npcs')) snapshot.npcs=npcs;
@@ -185,7 +276,17 @@ function snapshotPublishedGraph(graph) {
 const mapNodes = graph => new Map(graph.nodes.map(node=>[node.id,node]));
 const mapSkills = graph => new Map(graph.skills.map(skill=>[skill.id,skill]));
 
-function describeEpisode(node, nodes, skills, graph) {
+function choiceRequirement(node,to,inventory) {
+  const conditions=node.requirements;
+  if(!conditions||!own(conditions,to))return null;
+  const {itemId,min}=conditions[to];
+  const row=Array.isArray(inventory)?inventory.find(item=>item.id===itemId):null;
+  if(!row||!Number.isSafeInteger(row.count)||row.count<0||row.count>ITEM_LIMIT)
+    throw graphError('Сохранённый инвентарь не совпадает с условием перехода.');
+  return {itemId,title:row.title,min,count:row.count};
+}
+
+function describeEpisode(node, nodes, skills, graph, inventory) {
   const who=graph.npcs?.find(npc=>npc.id===node.npcId);
   return {
     id:node.id,title:node.title,terminal:node.terminal,npc:who?.name??'Наставник',npcRole:who?.role??null,
@@ -193,7 +294,13 @@ function describeEpisode(node, nodes, skills, graph) {
     lesson:node.body,
     skills:node.skills.map(skillId=>skills.get(skillId).title),
     lab:{kind:'decision',prompt:node.terminal ? 'Это финал текущей ветки.' : 'Выберите следующее действие.'},
-    choices:node.next.map(nextId=>({id:nextId,label:nodes.get(nextId).title,explanation:null})),
+    choices:node.next.map(nextId=>{
+      const visible={id:nextId,label:nodes.get(nextId).title,explanation:null};
+      const requirement=choiceRequirement(node,nextId,inventory);
+      if(!requirement)return visible;
+      return {...visible,locked:requirement.count<requirement.min,requirement,
+        requirementText:'«'+requirement.title+'»: нужно '+requirement.min+', сейчас '+requirement.count+'.'};
+    }),
   };
 }
 
@@ -249,7 +356,7 @@ export function initialPublishedWorld({revisionId,slug,title,revision,graph} = {
   return {
     engineVersion:PUBLISHED_WORLD_ENGINE_VERSION,trackId:'authored',revisionId,slug,title:title.trim(),revision,
     graphSnapshot,graphHash:hash(graphSnapshot),period:0,chapter:1,currentNode:entry.id,
-    episode:describeEpisode(entry,nodes,skills,graphSnapshot),status:entry.terminal?'complete':'active',
+    episode:describeEpisode(entry,nodes,skills,graphSnapshot,inventory),status:entry.terminal?'complete':'active',
     ending:entry.terminal?entry.id:null,
     metrics:{visitedNodes:1,learnedSkills:0,decisions:0,xp:0,...values},initialResourceEffects,
     inventory,initialInventoryChanges,visited:[entry.id],pendingSkills:[],skillEvidence:[],history:[],report:null,
@@ -303,6 +410,9 @@ export function advancePublishedWorld(state, decision) {
   if (!source || source.terminal || !source.next.includes(decision.optionId)) {
     throw graphError('Из текущей главы этот переход недоступен.');
   }
+  const requirement=choiceRequirement(source,decision.optionId,state.inventory);
+  if(requirement&&requirement.count<requirement.min)
+    throw graphError('Этот переход закрыт: предметов «'+requirement.title+'» недостаточно.');
   const target = nodes.get(decision.optionId);
   const period = state.period+1;
   const repeat = state.visited.includes(target.id);
@@ -324,7 +434,7 @@ export function advancePublishedWorld(state, decision) {
   const report = {period,chapter:source.id,choice:target.id,fromNode:source.id,toNode:target.id,
     fromTitle:source.title,toTitle:target.title,outcome,feedback,metrics,newSkills,resourceEffects,inventoryChanges};
   return {
-    ...state,period,chapter:period+1,currentNode:target.id,episode:describeEpisode(target,nodes,skills,graphSnapshot),
+    ...state,period,chapter:period+1,currentNode:target.id,episode:describeEpisode(target,nodes,skills,graphSnapshot,inventory),
     status:target.terminal?'complete':'active',ending:target.terminal?target.id:null,
     metrics,inventory,visited,pendingSkills,skillEvidence,history:[report,...state.history].slice(0,PUBLISHED_HISTORY_LIMIT),report,
   };

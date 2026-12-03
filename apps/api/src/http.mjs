@@ -1,3 +1,4 @@
+import {MARKETING_CONFIG_PATH} from './marketing-config.mjs';
 import { createServer } from 'node:http';
 import { createEdgeContext } from './edge-context.mjs';
 import { hashPassword, verifyPassword, createToken } from './password.mjs';
@@ -111,7 +112,7 @@ function limiter({ maxRequests, windowMs, maxEntries = 10000 }) {
     if (++before.count > maxRequests) throw new Problem(429, 'RATE_LIMIT', 'Слишком много запросов. Попробуй позже.');
   };
 }
-export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, oauth, experience, support, onboarding, moderation, edgeContext = createEdgeContext(), verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
+export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, oauth, experience, support, onboarding, moderation, cafeTuning, edgeContext = createEdgeContext(), verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
   if (!store || !engine) throw new Error('store and engine are required');
   if (appOrigin && new URL(appOrigin).origin !== appOrigin) throw new Error('APP_ORIGIN must be an origin with no trailing slash');
   if (secureCookies && !appOrigin?.startsWith('https://')) throw new Error('Production requires an HTTPS APP_ORIGIN');
@@ -278,6 +279,9 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         if(!answer)throw notFound();
         return json(res,answer.status,answer.data);
       }
+      if (cafeTuning && relativePath === MARKETING_CONFIG_PATH) {
+        return json(res,200,await cafeTuning.handle({user,method,body:method==='PATCH'?await body(req):undefined}));
+      }
       if (adminPath && admin) {
         const hasBody = (method === 'POST' || method === 'PATCH')
           && (Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding']);
@@ -382,7 +386,10 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         if (requiresMarketingExperience(trackId) && !await store.hasAdvancedMarketingEligibility(user.id))
           throw new Problem(403,'CAMPAIGN_LOCKED','Чтобы открыть эту вакансию, дойди до пятой главы кофейни «Зерно» и сыграй хотя бы четыре недели или заверши кампанию.');
         let state;
-        if (trackId === 'marketing') state = engine.initialWorld();
+        if (trackId === 'marketing') {
+          const live = cafeTuning ? await cafeTuning.current() : null;
+          state = live ? {...engine.initialWorld(live.config),marketingConfigVersion:live.version} : engine.initialWorld();
+        }
         else if (isAltMarketing(trackId)) {
           const {createMarketingWorld} = await import('../../../packages/marketing-worlds/index.mjs');
           state = createMarketingWorld(trackId);

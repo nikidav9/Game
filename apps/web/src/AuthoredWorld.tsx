@@ -1,4 +1,4 @@
-import {useState,type FormEvent,type ReactNode} from 'react';
+import {useId,useState,type FormEvent,type ReactNode} from 'react';
 
 export type AuthoredCampaign={id?:string;revisionId?:string;slug:string;title:string;revision:number;publishedAt?:string;episodes?:number};
 type AuthoredSkill={id:string;title:string;period:number};
@@ -6,7 +6,7 @@ type Resources={budget?:number;trust?:number;reputation?:number};
 const labels={budget:'Бюджет',trust:'Доверие',reputation:'Репутация'} as const;
 const resourceFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0});
 const signedFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0,signDisplay:'exceptZero'});
-type AuthoredChoice={id:string;label:string;explanation?:string|null};
+type AuthoredChoice={id:string;label:string;explanation?:string|null;locked?:boolean;requirement?:{itemId:string;title:string;min:number;count:number};requirementText?:string};
 type InventoryItem={id:string;title:string;count:number};
 type InventoryChange=InventoryItem&{delta:number};
 type AuthoredEpisode={id:string;title:string;npc?:string;npcRole?:string|null;chapterLabel?:string|null;brief?:string|null;lesson?:string;terminal?:boolean;skills:string[];lab?:{kind:'decision';prompt?:string};choices:AuthoredChoice[]};
@@ -37,8 +37,9 @@ function Timeline({reports}:{reports:AuthoredReport[]}){
 }
 export default function AuthoredWorld({world,page,posting,paused=false,advance,onBrowse}:Props){
   const {state}=world,ep=state.episode;
-  const [picked,setPicked]=useState('');
-  const currentChoice=ep.choices.some(c=>c.id===picked)?picked:'';
+  const hintId=useId();
+  const [picked,setPicked]=useState<{worldId:string;period:number;node:string;choice:string}|null>(null);
+  const currentChoice=picked?.worldId===world.id&&picked.period===state.period&&picked.node===ep.id&&ep.choices.some(c=>c.id===picked.choice&&c.locked!==true)?picked.choice:'';
   const finished=state.status==='complete'||ep.terminal;
   const latest=state.history[0]??state.report;
   const learned=[...new Set((state.skillEvidence??state.history.flatMap(r=>r.newSkills??[])).map(s=>s.title))];
@@ -63,7 +64,17 @@ export default function AuthoredWorld({world,page,posting,paused=false,advance,o
       {!!ep.skills.length&&<p><strong>Навыки:</strong> {ep.skills.join(', ')}</p>}
       {finished?<><p>Ты дошёл до концовки этого маршрута. Начни новый мир или воспользуйся контрольной точкой, чтобы исследовать другую ветку.</p><button className="gold-button" onClick={onBrowse}>Открыть каталог сценариев</button></>:<form onSubmit={submit}>
         <fieldset style={{minInlineSize:0}}><legend>{ep.lab?.prompt||'Выбери дальнейший путь'}</legend>
-          {ep.choices.map(ch=><label className="form-field" key={ch.id}><span><input type="radio" name="authored-option" value={ch.id} checked={currentChoice===ch.id} onChange={()=>setPicked(ch.id)} required/> {ch.label}</span></label>)}
+          {ep.choices.map((ch,index)=>{
+            const description=`${hintId}-choice-${index}`;
+            const req=ch.requirement;
+            const detail=req?`«${req.title}»: нужно ${resourceFormat.format(req.min)}, есть ${resourceFormat.format(req.count)}.`:ch.requirementText||'';
+            return <div className="form-field" key={ch.id} style={wrap}>
+             <label><span><input type="radio" name="authored-option" value={ch.id} checked={currentChoice===ch.id}
+              onChange={()=>{if(ch.locked!==true)setPicked({worldId:world.id,period:state.period,node:ep.id,choice:ch.id})}}
+              disabled={posting||ch.locked===true} aria-describedby={detail||ch.locked?description:undefined} required={ch.locked!==true}/> {ch.label}</span></label>
+             {(detail||ch.locked)&&<small id={description}>{ch.locked?'Недоступно. ':''}{detail||'Сначала выполни условие перехода.'}</small>}
+            </div>;
+          })}
         </fieldset>
         {paused&&<p role="status" className="notice">Кампания на паузе. Выбрать ветку можно, но она откроется только после возобновления и подтверждённого хода.</p>}
         <button type="submit" className="gold-button" disabled={paused||posting||!currentChoice}>{posting?'Применяем…':'Принять решение'}</button>

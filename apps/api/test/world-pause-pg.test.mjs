@@ -51,9 +51,9 @@ suite('database readiness requires every known migration, not merely a high vers
       // pg_temp takes precedence on this connection only. Other test files
       // and the production-shaped migration ledger are untouched.
       await conn.query('CREATE TEMP TABLE skilltools_migrations(version integer PRIMARY KEY) ON COMMIT DROP');
-      await conn.query('INSERT INTO pg_temp.skilltools_migrations SELECT generate_series(1,13)');
+      await conn.query('INSERT INTO pg_temp.skilltools_migrations SELECT generate_series(1,14)');
       assert.equal(await databaseIsReady(conn),false);
-      await conn.query('INSERT INTO pg_temp.skilltools_migrations VALUES(14),(999)');
+      await conn.query('INSERT INTO pg_temp.skilltools_migrations VALUES(15),(999)');
       await conn.query('DELETE FROM pg_temp.skilltools_migrations WHERE version=7');
       assert.equal(await databaseIsReady(conn),false);
       await conn.query('INSERT INTO pg_temp.skilltools_migrations VALUES(7)');

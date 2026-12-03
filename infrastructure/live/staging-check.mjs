@@ -94,10 +94,19 @@ if(phase==='seed'){
 
   const cafe=await newWorld('marketing');
   assert.equal(cafe.state.week,0);
-  const cafeSaved=await action(cafe,{audience:'neighbors',channel:'local',offer:'quality',budget:3500,
-    retention:'loyalty',strategy:'balanced'});
+  const adPlan={campaigns:[
+    {id:'local',name:'Кофе рядом',audience:'neighbors',channel:'local',offer:'quality',budget:3500,active:true},
+    {id:'office',name:'Завтрак в офис',audience:'office',channel:'search',offer:'combo',budget:2000,active:true},
+    {id:'student',name:'Студенческое комбо',audience:'students',channel:'social',offer:'combo',budget:1000,active:false},
+  ],retention:'loyalty',strategy:'balanced'};
+  const cafeSaved=await action(cafe,adPlan);
   assert.equal(cafeSaved.version,1);
   assert.equal(cafeSaved.state.week,1);
+  assert.equal(cafeSaved.state.history.length,1);
+  const marketing=cafeSaved.state.history[0].metrics;
+  assert.equal(marketing.spend,5500);
+  assert.deepEqual(marketing.campaigns.map(({id,spend})=>[id,spend]),[['local',3500],['office',2000],['student',0]]);
+  assert.equal(marketing.campaigns.reduce((sum,line)=>sum+line.conversions,0),marketing.conversions);
 
   const jsSource='<article><h2>Чайник</h2><p class="price">1 900 ₽</p><button>Заказать</button></article>';
   const sqlSource="SELECT id,product_id,quantity FROM orders WHERE status='paid' ORDER BY id";
@@ -124,7 +133,7 @@ if(phase==='seed'){
   await api('/me','GET',undefined,401);
   await writeFile(stateFile,JSON.stringify({credentials,userId:profile.id,
     expected:worlds.map(({id,version,state})=>({id,version,state}))}),{mode:0o600,flag:'wx'});
-  console.log('PASS: certificate-pinned HTTPS, secure registration, saved café turn, and real Python/JavaScript/SQL grading with rejection checks.');
+  console.log('PASS: certificate-pinned HTTPS, secure registration, one saved café week with three ad lines, and real Python/JavaScript/SQL grading with rejection checks.');
 } else {
   const {credentials,userId,expected}=JSON.parse(await readFile(stateFile,'utf8'));
   const profile=await api('/auth/login','POST',credentials);

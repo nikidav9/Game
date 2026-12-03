@@ -54,3 +54,11 @@
 .st-graph-missing{list-style:none;padding-inline-start:0;display:grid;gap:.35rem}
 .st-graph-missing li{min-width:0;display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
 .st-graph-missing .secondary-button{max-width:100%;overflow-wrap:anywhere}
+.st-graph-requirements{min-width:0}
+.st-graph-requirement-fields{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:.45rem;align-items:start}
+.st-graph-requirement-fields>button{justify-self:start;grid-column:1/-1}
+.st-preview-choices{display:grid;gap:.45rem;min-width:0}
+.st-preview-choices>div{display:grid;gap:.18rem}
+.st-preview-choices small,.st-preview-inventory{color:#d7cce3;overflow-wrap:anywhere}
+.st-preview-inventory{display:flex;flex-wrap:wrap;gap:.3rem .6rem;margin-block:.4rem;padding:0;list-style:none}
+@media(max-width:580px){.st-graph-requirement-fields{grid-template-columns:minmax(0,1fr)}}

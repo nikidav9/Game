@@ -15,6 +15,7 @@ import OfflineCafeCampaign from './OfflineCafeCampaign';
 import OfflineWorldPack from './OfflineWorldPack';
 import {CAFE_TRIAL_KEY,readCafeTrial,keepCafeTrial,forgetCafeTrial,type CafeTrial,type CafeDemoChoice} from './cafe-trial';
 import {createGameAudio,chooseGameCue} from './game-audio.mjs';
+import type {PortfolioDecision,CampaignResult,DelayedSeoResult} from './AdPortfolio';
 
 const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds,...specialtyWorlds};
 const advancedJobs=new Set(['mobile-app','b2b']);
@@ -23,10 +24,13 @@ const trackForJob=(job:{id:string;professionId:string})=>initialTrackByJob[job.i
 const jobAvailable=(job:{id:string;available:boolean})=>job.available||Object.hasOwn(marketingWorlds,job.id);
 const TechWorld = lazy(()=>import('./TechWorld'));
 const AuthoredWorld = lazy(()=>import('./AuthoredWorld'));
+const AdPortfolio = lazy(()=>import('./AdPortfolio'));
+const CampaignBreakdown = lazy(()=>import('./AdPortfolio').then(m=>({default:m.CampaignBreakdown})));
 const CafeDemo = lazy(()=>import('./CafeDemo'));
 const PortfolioExport = lazy(()=>import('./PortfolioExport'));
 const AccountSecurity = lazy(()=>import('./AccountSecurity'));
 const AdminPanel = lazy(()=>import('./AdminPanel'));
+const MarketingConfigPanel = lazy(()=>import('./MarketingConfigPanel'));
 const LearningEvidence = lazy(()=>import('./LearningEvidence'));
 const PracticePanel = lazy(()=>import('./PracticePanel'));
 const ReviewLibrary = lazy(()=>import('./ReviewLibrary'));
@@ -55,10 +59,10 @@ const oauthErrors:Record<string,string>={
 };
 const canPlay=(account:Account)=>!account.verificationRequired||account.emailVerified===true;
 type Comparison = {offer:string;impressions:number;clicks:number;conversions:number;cr:number|null;cost:number};
-type Report = { week: number; chapter: number; branch: string; title: string; feedback: string; visualChanges?: string | null; competitiveEvent?: string | null; decision?: Decision; metrics: { [key:string]:unknown; impressions?:number;clicks?:number;conversions?:number;spend?:number;revenue?:number;profit?:number;ctr?:number|null;cpc?:number|null;cpm?:number|null;cr?:number|null;cpa?:number|null;roas?:number|null;romi?:number|null;cac?:number|null;ltv?:number|null;returning?:number;operatingCosts?:number; comparison?: Comparison[]|null; metricsNote?:string; } };
+type Report = { week: number; chapter: number; branch: string; title: string; feedback: string; visualChanges?: string | null; competitiveEvent?: string | null; decision?: Decision|PortfolioDecision; metrics: { [key:string]:unknown; impressions?:number;clicks?:number;conversions?:number;currentImpressions?:number;currentClicks?:number;currentConversions?:number;spend?:number;revenue?:number;profit?:number;ctr?:number|null;cpc?:number|null;cpm?:number|null;cr?:number|null;cpa?:number|null;roas?:number|null;romi?:number|null;cac?:number|null;ltv?:number|null;returning?:number;operatingCosts?:number; comparison?: Comparison[]|null; campaigns?:CampaignResult[]; delayedSeoCampaigns?:DelayedSeoResult[]; metricsNote?:string; } };
 type CafeState = {
   week: number; budget: number; trust: number; visitors: number; profit: number; xp: number;
-  chapter: number; stage: number; status: string; history: Report[]; profile?: Profile; reputation?: number; cash?:number; adLimit?: number; forecast?: {totalProfit:number;badWeeks:number;risk:string;weeks:{week:number;visits:number;marketing:number;revenue:number;profit:number}[]} | null;
+  chapter: number; stage: number; status: string; history: Report[]; profile?: Profile; reputation?: number; cash?:number; adLimit?: number; config?:{averageCheck?:number;grossMargin?:number}; forecast?: {totalProfit:number;badWeeks:number;risk:string;weeks:{week:number;visits:number;marketing:number;revenue:number;profit:number}[]} | null;
 };
 type WorldBase = {id:string;version:number;profile?:Profile;paused?:boolean};
 type CafeWorld=WorldBase & {state:CafeState};
@@ -82,6 +86,7 @@ const isTechnicalPage=(screen:Screen):screen is TechnicalPage=>technicalPages.so
 type Screen = 'world' | 'tasks' | 'professions' | 'community' | 'library' | 'profile' | 'support' | 'skills' | 'projects' | 'achievements' | 'pro' | 'settings';
 type Dialog = 'owner' | 'mentor' | 'district' | 'finances' | 'audience' | 'sign' | 'ads' | 'auth' | 'email';
 type Decision = { audience: string; channel: string; offer: string; budget: number; retention: string; strategy: string };
+const isPortfolioDecision=(input:Decision|PortfolioDecision|undefined):input is PortfolioDecision=>!!input&&'campaigns' in input&&Array.isArray(input.campaigns);
 const nextDecision = {audience:'students',channel:'social',offer:'combo',budget:4500,retention:'none',strategy:'balanced'};
 const avatarDefault = {name:'',hair:'Короткая',hairColor:'Каштановые',clothing:'Фиолетовый',avatar:'Путешественник',appearance:'Смуглая',goal:'Испытать профессию',level:'Начинающий'};
 const nav: [Screen, string, string][] = [
@@ -137,14 +142,20 @@ function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:
 }
 function MetricGrid({report, simple=false}:{report:Report;simple?:boolean}) {
   const m=report.metrics;
-  const data = [['Показы',number(m.impressions)],['Клики',number(m.clicks)],['Новые визиты из рекламы',number(m.conversions)],['Расходы на рекламу',money(m.spend)],['Выручка',money(m.revenue)],['Прибыль',money(m.profit)],['CTR',percent(m.ctr)],['CPC',money(m.cpc)],['CPM',money(m.cpm)],['CR',percent(m.cr)],['CPA',money(m.cpa)],['ROAS',m.roas==null?'—':number(m.roas)+'×'],['ROMI',percent(m.romi)],['CAC',money(m.cac)],['LTV',money(m.ltv)],['Повторные посещения',number(m.returning)],['Операционные расходы',money(m.operatingCosts)]];
+  const delayed=!!m.delayedSeoCampaigns?.length;
+  const data = [['Показы',number(m.currentImpressions??m.impressions)],['Клики',number(m.currentClicks??m.clicks)],['Новые визиты из рекламы',number(m.currentConversions??m.conversions)],['Расходы на рекламу',money(m.spend)],['Выручка',money(m.revenue)],['Прибыль',money(m.profit)],['CTR',percent(m.ctr)],['CPC',money(m.cpc)],['CPM',money(m.cpm)],['CR',percent(m.cr)],['CPA',money(m.cpa)],['ROAS',m.roas==null?'—':number(m.roas)+'×'],['ROMI',percent(m.romi)],['CAC',money(m.cac)],['LTV',money(m.ltv)],['Повторные посещения',number(m.returning)],['Операционные расходы',money(m.operatingCosts)]];
   return <><dl className="metric-grid">{(simple ? data.slice(0,6) : data).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {delayed&&m.currentImpressions!==undefined&&<p>Показы, клики и визиты выше относятся к текущим кампаниям. С учётом прошлых SEO-запусков: {number(m.impressions)} показов, {number(m.clicks)} кликов, {number(m.conversions)} визитов.</p>}
+    {(m.campaigns||m.delayedSeoCampaigns)&&<Suspense fallback={<p aria-busy="true">Загружаем отчёт по кампаниям…</p>}><CampaignBreakdown results={m.campaigns} delayedResults={m.delayedSeoCampaigns}/></Suspense>}
     {!simple && m.metricsNote && <p>{m.metricsNote}</p>}
     {m.comparison && <div className="table-scroll"><table><caption>Сравнение предложений A/B</caption><thead><tr>{['Предложение','Показы','Клики','Визиты','CR','Расходы'].map(v=><th key={v} scope="col">{v}</th>)}</tr></thead><tbody>{m.comparison.map((v,i)=><tr key={v.offer}><th scope="row">{i===0?'A':'B'} · {options.offer.find(([key])=>key===v.offer)?.[1]??v.offer}</th><td>{number(v.impressions)}</td><td>{number(v.clicks)}</td><td>{number(v.conversions)}</td><td>{percent(v.cr)}</td><td>{money(v.cost)}</td></tr>)}</tbody></table></div>}
   </>;
 }
 function CampaignHistory({world}:{world:CafeWorld}) {
-  return <div className="table-scroll"><table><caption>Отчёты кампаний по неделям</caption><thead><tr>{['Неделя','Канал','Показы','Клики','CPA','Прибыль'].map(v=><th key={v} scope="col">{v}</th>)}</tr></thead><tbody>{world.state.history.map(r=><tr key={r.week}><th scope="row">{r.week}</th><td>{options.channel.find(([id])=>id===r.decision?.channel)?.[1]??'—'}</td><td>{number(r.metrics.impressions)}</td><td>{number(r.metrics.clicks)}</td><td>{money(r.metrics.cpa)}</td><td>{money(r.metrics.profit)}</td></tr>)}</tbody></table></div>;
+  return <div className="table-scroll"><table><caption>Отчёты кампаний по неделям</caption><thead><tr>{['Неделя','Каналы','Показы','Клики','CPA','Прибыль'].map(v=><th key={v} scope="col">{v}</th>)}</tr></thead><tbody>{world.state.history.map(r=>{
+    const decision=r.decision,channels=isPortfolioDecision(decision)?[...new Set(decision.campaigns.filter(line=>line.active).map(line=>line.channel))]:[decision?.channel];
+    return <tr key={r.week}><th scope="row">{r.week}</th><td>{channels.map(channel=>options.channel.find(([id])=>id===channel)?.[1]).filter(Boolean).join(', ')||'—'}</td><td>{number(r.metrics.currentImpressions??r.metrics.impressions)}</td><td>{number(r.metrics.currentClicks??r.metrics.clicks)}</td><td>{money(r.metrics.cpa)}</td><td>{money(r.metrics.profit)}</td></tr>;
+  })}</tbody></table></div>;
 }
 export default function App() {
   const [user,setUser]=useState<Account|null>(null);
@@ -168,8 +179,10 @@ export default function App() {
   const chapter=state?.chapter ?? 1;
   const lesson=lessons[Math.min(5,chapter-1)] ?? lessons[0];
   const latest=state?.history?.[0];
+  const recentPortfolio=state?.history?.find(report=>isPortfolioDecision(report.decision));
   const [screen,setScreen]=useState<Screen>('world');
   const [modal,setModal]=useState<Dialog|null>(null);
+  const [adMode,setAdMode]=useState<'single'|'portfolio'>('single');
   const [mode,setMode]=useState<'login'|'register'>('register');
   const [emailActions,setEmailActions]=useState(false);
   const [providers,setProviders]=useState<OAuthProvider[]>([]);
@@ -353,7 +366,7 @@ export default function App() {
   },[cafeWorld?.id,state?.budget,state?.adLimit]);
   useEffect(()=>setTaskGrade(undefined),[world?.id]);
   function go(to:Screen) {setScreen(to);setFailure('');setFeedback('');if(to!=='professions'){setJob(null);setProfession(null);}if(to!=='community')setSelectedAuthored(null);}
-  function open(to:Dialog) {setModal(to);setFailure('');setLessonIndex(null);}
+  function open(to:Dialog) {if(to==='ads')setAdMode(isPortfolioDecision(latest?.decision)?'portfolio':'single');setModal(to);setFailure('');setLessonIndex(null);}
   function authMode(value:'register'|'login',forTrial=false) {migrateAfterAuth.current=forTrial;setMode(value);setEmailToken('');open('auth');}
   function authenticateForEmailChange(){setMode('login');open('auth');}
   function beginGuestTransfer(){
@@ -527,7 +540,7 @@ export default function App() {
       }
     }finally{actionBusy.current=false;setPosting(false);}
   }
-  async function applyDecision(input:Decision|TechDecision):Promise<boolean> {
+  async function applyDecision(input:Decision|TechDecision|PortfolioDecision):Promise<boolean> {
     if(!world||actionBusy.current)return false;
     if(world.paused){setFailure('Мир на паузе. Возобнови его перед следующим ходом.');return false;}
     actionBusy.current=true;setPosting(true);setFailure('');setTaskGrade(undefined);
@@ -643,8 +656,7 @@ export default function App() {
     {decision.strategy==='experiment' && <p>В этом тесте бюджет делится поровну между двумя предложениями. Вариант B: <strong>{decision.offer==='combo'?'Авторский кофе и сервис':'Кофе + выпечка по одной цене'}</strong>. Канал и аудитория одинаковые.</p>}
     <p>Доступно на рекламу: <strong>{money(state?.budget)}</strong>. Лимит на эту неделю: <strong>{money(Math.min(state?.adLimit??state?.budget??0,50000))}</strong>.</p>
     {state && state.history.length>0 && <details><summary>Сравнить проведённые кампании</summary><CampaignHistory world={cafeWorld!}/></details>}
-    {errorBlock}
-    <button className="gold-button" type="submit" disabled={posting || worldClosed || world?.paused}>{posting?'Считаем последствия…':'Запустить игровую неделю'}</button>
+    <button className="gold-button" type="submit" disabled={posting || worldClosed || world?.paused || !!restrictionUntil}>{posting?'Считаем последствия…':'Запустить игровую неделю'}</button>
   </form>;
   const dialogTitle = modal && ({owner:lesson.npc,mentor:'Кот-наставник',district:'Карта района',finances:'Касса · финансы',audience:'Посетители кофейни',sign:'Вывеска и позиционирование',ads:'Рекламный кабинет',auth:mode==='login'?'Вход в SkillTools':'Создать аккаунт',email:({forgot:'Восстановление пароля',resend:'Подтверждение почты',verify:'Подтвердить адрес',reset:'Новый пароль','change-request':'Сменить адрес почты','change-email':'Подтвердить смену почты'})[emailMode]}[modal]);
   if(publicPortfolioSlug)return <div className="app-shell"><Suspense fallback={<p aria-busy="true">Загружаем учебное портфолио…</p>}><PublicPortfolio api={api} slug={publicPortfolioSlug} onClose={closePublicPortfolio}/></Suspense></div>;
@@ -757,6 +769,7 @@ export default function App() {
           {screen==='pro'&&<Suspense fallback={null}><PlanPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')} onPractice={()=>go('skills')}/></Suspense>}
           {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звуки игры</label></div><p>Короткие сигналы после подтверждённого хода, нового уровня или достижения. {user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
+          {screen==='settings'&&user&&staff?.accountId===user.id&&staff.role==='administrator'&&<Suspense fallback={null}><MarketingConfigPanel key={user.id} api={api}/></Suspense>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&['support','administrator'].includes(staff.role)&&<Suspense fallback={<p aria-busy="true">Загружаем входящие обращения…</p>}><SupportPanel key={'staff:'+user.id} api={api} signedIn mode="staff" staffRole={staff.role}/></Suspense>}
         </>}
       </main>
@@ -791,10 +804,21 @@ export default function App() {
       {modal==='owner' && <><p className="eyebrow">{lesson.title}</p><p>{lesson.owner}</p><button className="gold-button" onClick={()=>open('mentor')}>Поговорить с наставником</button></>}
       {modal==='mentor' && <><p className="eyebrow">{selectedLesson.note}</p><p>{selectedLesson.lesson}</p><p><strong>Пример:</strong> {selectedLesson.example}</p><p><strong>Задача:</strong> {selectedLesson.objective}</p><details><summary>Подсказки</summary><ul>{selectedLesson.hints.map(h=><li key={h}>{h}</li>)}</ul></details>{world&&<button className="gold-button" onClick={()=>open(chapter===1?'district':'ads')}>{chapter===1?'Изучить район':'Применить в кофейне'}</button>}</>}
       {modal==='district' && <><div className="catalog-grid">{district.map(d=><article className="job-card" key={d.id}><h3>{d.name}</h3><p>{d.profile}</p><p>{d.traffic}. Средний чек: {money(d.averageCheck)}.</p><p><strong>Предложение:</strong> {d.bestOffer}</p><p>{d.notes}</p></article>)}</div><button className="gold-button" onClick={()=>open('ads')} disabled={worldClosed}>Составить кампанию</button></>}
-      {modal==='finances' && <>{latest?<><p>Неделя {latest.week} · {latest.title}</p><MetricGrid report={latest}/></>:<p>Пока нет отчётов. Стартовый чек 450 ₽, валовая маржа 60%. Запусти первую неделю, чтобы увидеть доходы и расходы.</p>}</>}
+      {modal==='finances' && <>{latest?<><p>Неделя {latest.week} · {latest.title}</p><MetricGrid report={latest}/></>:<p>Пока нет отчётов. Стартовый чек {money(state?.config?.averageCheck??450)}, валовая маржа {percent(state?.config?.grossMargin??.6)}. Запусти первую неделю, чтобы увидеть доходы и расходы.</p>}</>}
       {modal==='audience' && <><p>Сейчас: <strong>{number(state?.visitors)}</strong> гостей в день.{latest&&<> Повторные визиты за неделю: <strong>{number(latest.metrics.returning)}</strong>.</>}</p><button className="secondary-button" onClick={()=>open('district')}>Изучить сегменты</button></>}
       {modal==='sign' && <><p>Позиционирование помогает клиенту понять, почему выбрать именно твою кофейню. Попробуй комбо для студентов или авторский кофе для жителей района.</p><button className="secondary-button" onClick={()=>open('ads')} disabled={worldClosed}>Выбрать предложение</button></>}
-      {modal==='ads' && actionForm}
+      {modal==='ads' && <><div className="scene-controls" role="group" aria-label="Режим рекламного кабинета">
+        <button type="button" className="secondary-button" aria-pressed={adMode==='single'} onClick={()=>{setAdMode('single');setFailure('');}}>Одна кампания</button>
+        <button type="button" className="secondary-button" aria-pressed={adMode==='portfolio'} onClick={()=>{setAdMode('portfolio');setFailure('');}}>Несколько кампаний</button>
+      </div>
+      {errorBlock}
+      <div hidden={adMode!=='single'}>{actionForm}</div>
+      {state&&world&&<div hidden={adMode!=='portfolio'}><Suspense fallback={<p aria-busy="true">Открываем список кампаний…</p>}>
+        <AdPortfolio key={world.id} budget={Math.max(0,Math.min(state.adLimit??state.budget,state.budget,50000))} paused={!!world.paused} disabled={worldClosed||!!restrictionUntil} pending={posting}
+          committed={isPortfolioDecision(recentPortfolio?.decision)?recentPortfolio.decision:undefined}
+          results={recentPortfolio?.metrics.campaigns} delayedResults={recentPortfolio?.metrics.delayedSeoCampaigns} onSubmit={applyDecision}/>
+      </Suspense></div>}
+      </>}
     </Modal>}
   </div>;
 }

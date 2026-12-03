@@ -13,7 +13,7 @@ export function makePool(connectionString) {
   return pool;
 }
 
-const migrationFiles=Object.freeze(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql','011_onboarding.sql','012_moderation.sql','013_learning_review.sql','014_world_pause.sql']);
+const migrationFiles=Object.freeze(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql','011_onboarding.sql','012_moderation.sql','013_learning_review.sql','014_world_pause.sql','015_marketing_config.sql']);
 
 export async function databaseIsReady(pool){
   const {rows:[result]}=await pool.query({

@@ -1,6 +1,7 @@
 import { createApi } from './http.mjs';
 import { createEdgeContext } from './edge-context.mjs';
 import { createAdmin } from './admin.mjs';
+import { createCafeTuning } from './marketing-config.mjs';
 import { createCheckpoints } from './checkpoints.mjs';
 import { createExperience } from './experience.mjs';
 import { createSupport } from './support.mjs';
@@ -35,6 +36,7 @@ try {
   if(!await databaseIsReady(pool))throw new Error('Pending database migrations');
   await pool.query('SELECT paused FROM skilltools_worlds LIMIT 0');
   await pool.query('SELECT user_id FROM skilltools_learning_diagnostics LIMIT 0');
+  await pool.query('SELECT version,config FROM skilltools_marketing_config_revisions LIMIT 0');
 } catch {
   await pool.end();
   throw new Error('Database schema is not ready. Apply migrations before starting SkillTools.');
@@ -56,7 +58,7 @@ const edgeContext=createEdgeContext({
   } : undefined,
 });
 const server = createApi({ store, engine, edgeContext, gradeTech, admin: createAdmin(pool), checkpoints:createCheckpoints(pool),
-  experience:createExperience(pool), support:createSupport(pool), onboarding:createOnboarding(pool,engine), moderation:createModeration(pool), emailActions, oauth, verificationRequired, appOrigin, secureCookies });
+  experience:createExperience(pool), support:createSupport(pool), onboarding:createOnboarding(pool,engine), moderation:createModeration(pool), cafeTuning:createCafeTuning(pool), emailActions, oauth, verificationRequired, appOrigin, secureCookies });
 server.listen(port, host, () => console.log(`SkillTools API listening on http://${host}:${port}/api/v1`));
 const shutdown = () => {
   server.close(async () => { await emailActions?.idle(); await pool.end(); process.exitCode = 0; });

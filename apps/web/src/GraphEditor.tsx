@@ -112,6 +112,65 @@ function InventoryEffects({node,items,onChange}:{node:Node;items:Item[];onChange
   {invalid.length>0&&<ul className="st-graph-missing">{invalid.map(id=><li key={id}><span>Не найден предмет «{id}».</span> <button type="button" className="secondary-button" onClick={()=>drop(id)}>Убрать изменение {id}</button></li>)}</ul>}
  </div>;
 }
+function replaceRequirements(node:Node,entries:[string,unknown][]){
+ return {...node,requirements:entries.length?Object.fromEntries(entries):undefined};
+}
+function renameRequirementDestination(node:Node,previous:string,next?:string){
+ if(!object(node.requirements)||!Object.hasOwn(node.requirements,previous))return node;
+ return replaceRequirements(node,Object.entries(node.requirements).flatMap(([target,rule])=>
+  target!==previous?[[target,rule]]:next?[[next,rule]]:[]));
+}
+function rewriteRequirementItem(node:Node,previous:string,next?:string){
+ if(!object(node.requirements))return node;
+ const entries=Object.entries(node.requirements);
+ if(!entries.some(([,rule])=>object(rule)&&rule.itemId===previous))return node;
+ return replaceRequirements(node,entries.flatMap(([target,rule])=>
+  !object(rule)||rule.itemId!==previous?[[target,rule]]:next?[[target,{...rule,itemId:next}]]:[]));
+}
+function RequirementFields({rule,inventory,onSave}:{rule:unknown;inventory:Item[];onSave:(itemId:string,min:number)=>void}){
+ const initial=object(rule)?rule:{};
+ const [item,setItem]=useState(blankTo(initial.itemId)),[amount,setAmount]=useState(typeof initial.min==='number'?String(initial.min):'1');
+ const help=useId();
+ const min=Number(amount);
+ const minValid=/^\d{1,5}$/.test(amount)&&Number.isSafeInteger(min)&&min>=1&&min<=10_000;
+ const itemValid=inventory.some(entry=>entry.id===item);
+ const save=()=>{if(itemValid&&minValid)onSave(item,min)};
+ return <div className="st-graph-requirement-fields">
+  <label>Предмет для перехода <select value={item} onChange={event=>setItem(event.target.value)}>
+   <option value="">Выбери предмет</option>
+   {item&&!itemValid&&<option value={item}>Не найден предмет ({item})</option>}
+   {inventory.map(entry=><option key={entry.id} value={entry.id}>{entry.title||entry.id} ({entry.id})</option>)}
+  </select></label>
+  <label>Минимум предметов <input value={amount} inputMode="numeric" autoComplete="off" maxLength={5} aria-invalid={!minValid} aria-describedby={help} onChange={event=>setAmount(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();save()}}}/><small id={help} className={minValid?undefined:'st-graph-inline-error'}>Целое число от 1 до 10 000.</small></label>
+  <button type="button" className="secondary-button" disabled={!itemValid||!minValid} onClick={save}>Установить условие</button>
+ </div>;
+}
+function TransitionRequirements({node,nodes,inventory,onChange}:{node:Node;nodes:Node[];inventory:Item[];onChange:(requirements:JsonObject)=>void}){
+ const raw=object(node.requirements)?node.requirements:{};
+ const destinations=items(node.next).filter(id=>nodes.some(n=>n.id===id));
+ const [pick,setPick]=useState('');
+ const selected=destinations.includes(pick)?pick:destinations[0]??'';
+ const rules=Object.entries(raw);
+ function drop(id:string){onChange(Object.fromEntries(rules.filter(([target])=>target!==id)))}
+ return <div className="st-graph-reference st-graph-requirements">
+  <h5>Условия переходов</h5>
+  <p>Переход открывается, когда у игрока есть нужное количество предметов. Они не расходуются. Из каждого узла оставь путь к одной из концовок без условий.</p>
+  {rules.length>0&&<ul>{rules.map(([target,rule])=>{
+   const title=nodes.find(entry=>entry.id===target)?.title||target;
+   const itemId=object(rule)&&typeof rule.itemId==='string'?rule.itemId:'';
+   const item=inventory.find(entry=>entry.id===itemId);
+   const min=object(rule)&&typeof rule.min==='number'?rule.min:null;
+   const valid=destinations.includes(target)&&!!item&&min!==null&&Number.isSafeInteger(min)&&min>=1&&min<=10_000;
+   return <li key={target}><span><b>{title}</b>: {valid?`${item?.title||itemId}, не менее ${min}`:'Некорректное условие'}</span><button type="button" className="secondary-button" aria-label={'Убрать условие: '+title+' ('+target+')'} onClick={()=>drop(target)}>Убрать условие</button></li>;
+  })}</ul>}
+  {!destinations.length?<p>Сначала добавь исходящий переход.</p>:!inventory.length?<p>Сначала добавь предмет в кампанию.</p>:<>
+   <label>Переход к узлу <select value={selected} onChange={event=>setPick(event.target.value)}>
+    {destinations.map(id=><option key={id} value={id}>{nodes.find(entry=>entry.id===id)?.title||id} ({id})</option>)}
+   </select></label>
+   <RequirementFields key={selected+'|'+JSON.stringify(Object.hasOwn(raw,selected)?raw[selected]:null)} rule={Object.hasOwn(raw,selected)?raw[selected]:null} inventory={inventory} onSave={(itemId,min)=>onChange({...raw,[selected]:{itemId,min}})}/>
+  </>}
+ </div>;
+}
 export default function GraphEditor({value,onChange,disabled=false}:Props){
  const [nodeId,setNodeId]=useState(''),[skillId,setSkillId]=useState(''),[npcId,setNpcId]=useState(''),[itemId,setItemId]=useState('');
  const [remove,setRemove]=useState<'node'|'skill'|'npc'|'item'|null>(null),[status,setStatus]=useState('');
@@ -155,8 +214,8 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
   const prev=currentItem.id;
   if(inventory.some(item=>item.id===id)||graph.nodes.some(node=>object(node.itemEffects)&&Object.hasOwn(node.itemEffects,id)))
    return 'Этот идентификатор уже используется предметом или изменением в узле. Убери конфликтующую ссылку.';
-  update({items:inventory.map(item=>item.id===prev?{...item,id}:item),nodes:graph.nodes.map(node=>rewriteItemEffect(node,prev,id))});
-  setItemId(id);setStatus('Идентификатор предмета и все изменения в узлах обновлены.');return null;
+  update({items:inventory.map(item=>item.id===prev?{...item,id}:item),nodes:graph.nodes.map(node=>rewriteRequirementItem(rewriteItemEffect(node,prev,id),prev,id))});
+  setItemId(id);setStatus('Идентификатор предмета, эффекты и условия переходов обновлены.');return null;
  }
  function removeNpc(){
   const id=currentNpc.id;
@@ -167,8 +226,8 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
  function removeItem(){
   const id=currentItem.id;
   const next=inventory.filter(item=>item.id!==id);
-  update({items:next,nodes:graph.nodes.map(node=>rewriteItemEffect(node,id))});
-  setItemId(next[0]?.id??'');setRemove(null);setStatus('Предмет и все его изменения удалены из черновика.');
+  update({items:next,nodes:graph.nodes.map(node=>rewriteRequirementItem(rewriteItemEffect(node,id),id))});
+  setItemId(next[0]?.id??'');setRemove(null);setStatus('Предмет, его эффекты и условия удалены из черновика.');
  }
  function addNode(){
   const id=freshId('node',graph.nodes);
@@ -182,10 +241,10 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
  }
  function renameNode(id:string):string|null{
   const prev=currentNode.id;
-  if(graph.nodes.some(item=>item.id===id))return 'Узел с таким идентификатором уже существует.';
+  if(graph.nodes.some(item=>item.id===id||object(item.requirements)&&Object.hasOwn(item.requirements,id)))return 'Этот идентификатор уже используется узлом или условием перехода.';
   update({
    entry:graph.entry===prev?id:graph.entry,
-   nodes:graph.nodes.map(item=>({...item,id:item.id===prev?id:item.id,...(item.next!==undefined?{next:renameRefs(item.next,prev,id)}:{})})),
+   nodes:graph.nodes.map(item=>renameRequirementDestination({...item,id:item.id===prev?id:item.id,...(item.next!==undefined?{next:renameRefs(item.next,prev,id)}:{})},prev,id)),
   });
   setNodeId(id);setStatus('Идентификатор узла и все ссылки на него обновлены.');return null;
  }
@@ -201,7 +260,7 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
  function removeNode(){
   if(!currentNode||graph.nodes.length<2)return;
   const id=currentNode.id;
-  const nodes=graph.nodes.filter(item=>item.id!==id).map(item=>({...item,...(item.next!==undefined?{next:items(item.next).filter(next=>next!==id)}:{})}));
+  const nodes=graph.nodes.filter(item=>item.id!==id).map(item=>renameRequirementDestination({...item,...(item.next!==undefined?{next:items(item.next).filter(next=>next!==id)}:{})},id));
   const newEntry=graph.entry===id?nodes[0].id:graph.entry;
   update({nodes,entry:newEntry});
   setNodeId(nodes[0].id);setRemove(null);setStatus('Узел и ссылки на него удалены.'+(graph.entry===id?' Входным стал «'+newEntry+'».':''));
@@ -236,7 +295,11 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
     <label>Реплика или описание <textarea rows={3} maxLength={5000} value={blankTo(currentNode.body)} onChange={event=>updateNode({body:event.target.value})}/></label>
     <label className="st-graph-toggle"><input type="checkbox" checked={currentNode.terminal===true} disabled={currentNode.terminal!==true&&items(currentNode.next).length>0} onChange={event=>updateNode({terminal:event.target.checked})}/> Финальный узел</label>
     {currentNode.terminal!==true&&items(currentNode.next).length>0&&<small>Чтобы сделать узел финальным, сначала убери переходы из него.</small>}
-    {currentNode.terminal!==true||items(currentNode.next).length>0?<References key={'next-'+currentNode.id} title="Переходы из узла" addText="Добавить переход" value={items(currentNode.next)} choices={currentNode.terminal===true?[]:graph.nodes} onChange={next=>updateNode({next})}/>:null}
+    {currentNode.terminal!==true||items(currentNode.next).length>0?<References key={'next-'+currentNode.id} title="Переходы из узла" addText="Добавить переход" value={items(currentNode.next)} choices={currentNode.terminal===true?[]:graph.nodes} onChange={next=>{
+     const entries=object(currentNode.requirements)?Object.entries(currentNode.requirements).filter(([id])=>next.includes(id)):null;
+     updateNode({next,...(entries?{requirements:entries.length?Object.fromEntries(entries):undefined}:{})});
+    }}/>:null}
+    {currentNode.terminal!==true||object(currentNode.requirements)?<TransitionRequirements key={'rules-'+currentNode.id} node={currentNode} nodes={graph.nodes} inventory={inventory} onChange={requirements=>updateNode({requirements:Object.keys(requirements).length?requirements:undefined})}/>:null}
     <References key={'awards-'+currentNode.id} title="Навыки узла" addText="Привязать навык" value={items(currentNode.skills)} choices={graph.skills} onChange={skills=>updateNode({skills})}/>
     <Effects key={'node-effects-'+currentNode.id} node={currentNode} onChange={effects=>updateNode({effects})}/>
     <InventoryEffects key={'node-items-'+currentNode.id} node={currentNode} items={inventory} onChange={itemEffects=>updateNode({itemEffects:Object.keys(itemEffects).length?itemEffects:undefined})}/>
@@ -283,7 +346,7 @@ export default function GraphEditor({value,onChange,disabled=false}:Props){
     <label>Название предмета <input maxLength={160} value={currentItem.title} onChange={event=>updateItem({title:event.target.value})}/></label>
     <InitialAmount key={'item-count-'+currentItem.id} item={currentItem} onChange={initial=>updateItem({initial})}/>
     <button type="button" className="secondary-button" onClick={()=>setRemove('item')}>Удалить предмет</button>
-    {remove==='item'&&<div className="st-admin-confirm"><p>Удалить «{currentItem.title||currentItem.id}» и все его изменения в узлах из черновика?</p><button type="button" className="secondary-button" onClick={removeItem}>Подтвердить удаление предмета</button> <button type="button" className="secondary-button" onClick={()=>setRemove(null)}>Отмена</button></div>}
+    {remove==='item'&&<div className="st-admin-confirm"><p>Удалить «{currentItem.title||currentItem.id}» вместе с его эффектами и условиями переходов из черновика?</p><button type="button" className="secondary-button" onClick={removeItem}>Подтвердить удаление предмета</button> <button type="button" className="secondary-button" onClick={()=>setRemove(null)}>Отмена</button></div>}
    </>}
   </fieldset>
  </div>;

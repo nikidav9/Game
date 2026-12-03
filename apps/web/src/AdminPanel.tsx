@@ -56,9 +56,33 @@ function getActions(role:string,status:string,isAuthor:boolean):Action[]{
  if(status==='published'&&admin)return ['archive'];
  return [];
 }
+const gateFormat=new Intl.NumberFormat('ru-RU');
+function previewRequirement(from:JsonObject,to:string){
+ if(!obj(from.requirements)||!Object.hasOwn(from.requirements,to))return null;
+ const rule=from.requirements[to];
+ return obj(rule)&&typeof rule.itemId==='string'&&typeof rule.min==='number'&&Number.isSafeInteger(rule.min)&&rule.min>=1&&rule.min<=10_000
+  ?{valid:true as const,itemId:rule.itemId,min:rule.min}:{valid:false as const};
+}
+function previewStock(inventory:JsonObject[],byId:Map<string,JsonObject>,path:string[]){
+ const clamp=(n:number)=>Math.max(0,Math.min(10_000,n));
+ const stock=new Map(inventory.flatMap(item=>typeof item.id==='string'&&typeof item.initial==='number'&&Number.isSafeInteger(item.initial)?[[item.id,clamp(item.initial)] as const]:[]));
+ const visited=new Set<string>();
+ for(const id of path){
+  if(visited.has(id))continue;
+  visited.add(id);
+  const node=byId.get(id);
+  if(!node||!obj(node.itemEffects))continue;
+  for(const [item,change] of Object.entries(node.itemEffects)){
+   if(stock.has(item)&&typeof change==='number'&&Number.isSafeInteger(change)&&Math.abs(change)<=1000)stock.set(item,clamp(stock.get(item)!+change));
+  }
+ }
+ return stock;
+}
 function GraphPreview({graph}:{graph:JsonObject}){
  const arrows=useId();
- const nodes=Array.isArray(graph.nodes)?graph.nodes.filter(obj).filter(n=>typeof n.id==='string').slice(0,40):[];
+ const allNodes=Array.isArray(graph.nodes)?graph.nodes.filter(obj).filter(n=>typeof n.id==='string').slice(0,200):[];
+ const byId=new Map(allNodes.map(node=>[String(node.id),node]));
+ const nodes=allNodes.slice(0,40);
  const edges=nodes.flatMap(node=>(Array.isArray(node.next)?node.next:[]).filter((n):n is string=>typeof n==='string').map(to=>({from:node.id,to})));
  const ids=new Map(nodes.map((n,i)=>[String(n.id),i]));
  const links=edges.flatMap(e=>{
@@ -69,14 +93,26 @@ function GraphPreview({graph}:{graph:JsonObject}){
  const origin=String(graph.entry??graph.start??graph.startNodeId??nodes[0]?.id??'');
  const [route,setRoute]=useState<string[]>([]);
  useEffect(()=>setRoute([]),[graph]);
- const current=nodes[ids.get(route.at(-1)??origin)??-1];
+ const current=byId.get(route.at(-1)??origin);
  const effects=current&&obj(current.effects)?current.effects:null;
  const resources={budget:'Бюджет',trust:'Доверие',reputation:'Репутация'};
  const npcs=Array.isArray(graph.npcs)?graph.npcs.filter(obj):[];
  const inventory=Array.isArray(graph.items)?graph.items.filter(obj):[];
  const npc=current?npcs.find(person=>person.id===current.npcId):undefined;
  const itemEffects=current&&obj(current.itemEffects)?current.itemEffects:null;
- const nextItems=current?edges.filter(e=>e.from===current.id&&ids.has(e.to)).map(e=>[e.to,nodes[ids.get(e.to)!]] as const):[];
+ const stock=previewStock(inventory,byId,[origin,...route]);
+ const nextItems=current&&Array.isArray(current.next)?current.next.flatMap(id=>{
+  if(typeof id!=='string')return [];
+  const node=byId.get(id);
+  if(!node)return [];
+  const rule=previewRequirement(current,id);
+  const title=rule?.valid?inventory.find(item=>item.id===rule.itemId)?.title:null;
+  const count=rule?.valid?stock.get(rule.itemId)??0:0;
+  const locked=!!rule&&(!rule.valid||!title||count<rule.min);
+  const detail=rule?.valid&&title?`«${display(title)}»: нужно ${gateFormat.format(rule.min)}, есть ${gateFormat.format(count)}.`:
+   rule?'Условие этого перехода некорректно.':'';
+  return [{id,node,locked,detail}];
+ }):[];
 
  const depth=new Map<number,number>();
  const front=ids.get(origin);
@@ -103,7 +139,8 @@ function GraphPreview({graph}:{graph:JsonObject}){
       const [x,y]=locations[a], [u,v]=locations[b];
       const reverse=u<=x;
       const line=a===b?`M${x+112} ${y+9}l13 -8h10v25h-13`:reverse?`M${x+52} ${y+40}v10H${u+62}V${v+42}`:`M${x+123} ${y+20}H${x+140}V${v+20}H${u-3}`;
-      return <path key={i} d={line} fill="none" stroke="#ad90de" strokeWidth="1.5" markerEnd={`url(#${arrows})`}/>;
+      const gated=previewRequirement(nodes[a],String(nodes[b].id));
+      return <path key={i} d={line} fill="none" stroke={gated?'#ffbf6a':'#ad90de'} strokeWidth="1.5" strokeDasharray={gated?'3 2':undefined} markerEnd={`url(#${arrows})`}/>;
      })}
      {nodes.map((n,i)=>{
       const [x,y]=locations[i], label=display(n.title??n.id);
@@ -120,15 +157,20 @@ function GraphPreview({graph}:{graph:JsonObject}){
      {typeof current.body==='string'&&<p>{current.body}</p>}
      {effects&&<ul aria-label="Изменения ресурсов в узле">{Object.entries(resources).flatMap(([key,title])=>typeof effects[key]==='number'&&effects[key]!==0?[<li key={key}>{title}: {Number(effects[key])>0?'+':''}{String(effects[key])}{key==='budget'?' ₽':''}</li>]:[])}</ul>}
      {itemEffects&&Object.values(itemEffects).some(value=>typeof value==='number'&&value!==0)&&<><p>Запланированные изменения предметов при первом посещении:</p><ul aria-label="Изменения предметов в узле">{Object.entries(itemEffects).flatMap(([id,amount])=>typeof amount==='number'&&amount!==0?[<li key={id}>{display(inventory.find(item=>item.id===id)?.title??id)}: {amount>0?'+':''}{amount}</li>]:[])}</ul></>}
+     {stock.size>0&&<><b>Инвентарь пробного прохождения</b><ul className="st-preview-inventory">{inventory.flatMap(item=>typeof item.id==='string'&&stock.has(item.id)?[<li key={item.id}>{display(item.title??item.id)}: {gateFormat.format(stock.get(item.id)!)}</li>]:[])}</ul></>}
      {current.terminal===true?<p>Финальный узел.</p>:nextItems.length===0?<p>Нет доступного перехода.</p>:
-       <div className="actions">{nextItems.map(([id,n])=><button type="button" className="secondary-button" key={id}
-         disabled={route.length>=80} onClick={()=>setRoute(previous=>[...previous,id])}>Перейти: {display(n.title??id)}</button>)}</div>}
+       <div className="st-preview-choices">{nextItems.map(({id,node,locked,detail},index)=>{
+        const description=`${arrows}-prerequisite-${index}`;
+        return <div key={id}><button type="button" className="secondary-button" aria-describedby={detail?description:undefined}
+         disabled={locked||route.length>=80} onClick={()=>setRoute(previous=>previous===route?[...previous,id]:previous)}>Перейти: {display(node.title??id)}</button>
+         {detail&&<small id={description}>{locked?'Недоступно. ':''}{detail}</small>}</div>;
+       })}</div>}
      {route.length>0&&<p><button type="button" className="secondary-button" onClick={()=>setRoute([])}>Начать пробу заново</button></p>}
    </details>}
    <details><summary>Предпросмотр реплик ({nodes.length})</summary><ul>{nodes.map(n=><li key={String(n.id)}><b>{display(n.title??n.id)}</b>{typeof n.body==='string'&&<p>{n.body}</p>}</li>)}</ul></details>
-   <details><summary>Переходы текстом ({links.length})</summary><ul>{links.length?links.slice(0,120).map(([a,b],i)=><li key={i}>{display(nodes[a].title??nodes[a].id)} → {display(nodes[b].title??nodes[b].id)}</li>):<li>В графе нет переходов.</li>}</ul></details>
+   <details><summary>Переходы текстом ({links.length})</summary><ul>{links.length?links.slice(0,120).map(([a,b],i)=><li key={i}>{display(nodes[a].title??nodes[a].id)} → {display(nodes[b].title??nodes[b].id)}{previewRequirement(nodes[a],String(nodes[b].id))?' (с условием)':''}</li>):<li>В графе нет переходов.</li>}</ul></details>
   </>}
-  <p>Показано до 40 узлов и 120 связей. Правила публикации проверяет сервер.</p>
+  <p>На карте показано до 40 узлов и 120 связей. Пунктир отмечает переходы с условиями. Правила публикации проверяет сервер.</p>
  </div>;
 }
 function OutputList({payload}:{payload:unknown}){
