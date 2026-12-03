@@ -28,6 +28,13 @@
 | POST | /me/entitlements/pro-preview | сессия; бесплатная идемпотентная активация, пустое тело |
 | GET | /learning/pro/tasks | сессия и активированный Pro; только доступные этапы |
 | POST | /learning/pro/attempts | taskId, answer и idempotencyKey |
+| GET | /learning/review-lessons | открытый справочник примеров и ошибок |
+| GET/POST | /learning/diagnostic/:track | открыть добровольную диагностику или проверить ответы |
+| GET | /learning/diagnostics | собственные сохранённые результаты диагностики |
+| POST | /learning/hints | taskId, index; серверная отметка использования |
+| GET | /me/game-restriction | только состояние игрового ограничения текущего игрока |
+| GET/POST | /admin/support/cases/:id/game-restriction | просмотр или временное ограничение обычного игрока |
+| POST | /admin/support/cases/:id/game-restriction/revoke | снять актуальное ограничение по expectedRestrictionId |
 | GET/POST | /portfolio | список ссылок или явная публикация выбранных миров |
 | GET | /portfolio/public/:slug | обезличенная сводка по непросматриваемой из каталога ссылке |
 | DELETE | /portfolio/:id | отзыв своей ссылки |
@@ -38,7 +45,7 @@
 | GET/PATCH | /notifications и /notifications/preferences | свои уведомления и настройка |
 | POST | /notifications/:id/read, /notifications/read-all | отметки прочтения |
 | GET | /worlds, /worlds/:id | сессия и владение |
-| POST | /worlds | profile, trackId (по умолчанию marketing) |
+| POST | /worlds | profile, trackId (по умолчанию marketing), необязательно demoChoice для первого мира «Зерно» |
 | POST | /worlds/:id/advance | decision, expectedVersion, idempotencyKey |
 | GET | /worlds/:id/snapshots | только свои подтверждённые ходы |
 | POST | /worlds/:id/restore | version; создаёт независимую ветку |

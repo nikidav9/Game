@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {Problem} from './problems.mjs';
+import {assertGameAllowed} from './moderation.mjs';
 
 const route = /^\/worlds\/([^/]+)\/(snapshots|restore)$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -48,7 +49,13 @@ export function createCheckpoints(pool) {
       // updates are independent and are never locked or written by this action.
       // Forks intentionally have no decision receipts of their own at creation:
       // history is visible in the forked state but old request keys cannot replay.
-      const {rows:[result]} = await pool.query(`
+      const conn=await pool.connect();
+      try {
+        await conn.query('BEGIN');
+        const owner=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR KEY SHARE',[user.id]);
+        if(!owner.rowCount)throw new Problem(401,'AUTH_REQUIRED','Войди, чтобы продолжить.');
+        await assertGameAllowed(conn,user.id);
+        const {rows:[result]} = await conn.query(`
         WITH source AS (
           SELECT w.id,w.user_id
           FROM skilltools_worlds AS w
@@ -65,9 +72,14 @@ export function createCheckpoints(pool) {
         SELECT EXISTS(SELECT 1 FROM source) AS owned,
           (SELECT row_to_json(fork) FROM fork) AS world
       `, [worldId,user.id,body.version,randomUUID()]);
-      if (!result.owned) throw worldMissing();
-      if (!result.world) throw checkpointMissing();
-      return {status:201,data:result.world};
+        if (!result.owned) throw worldMissing();
+        if (!result.world) throw checkpointMissing();
+        await conn.query('COMMIT');
+        return {status:201,data:result.world};
+      } catch(error) {
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      } finally {conn.release();}
     }
     throw new Problem(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
   };

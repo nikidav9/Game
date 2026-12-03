@@ -111,7 +111,7 @@ function limiter({ maxRequests, windowMs, maxEntries = 10000 }) {
     if (++before.count > maxRequests) throw new Problem(429, 'RATE_LIMIT', 'Слишком много запросов. Попробуй позже.');
   };
 }
-export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, oauth, experience, support, edgeContext = createEdgeContext(), verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
+export function createApi({ store, engine, gradeTech, admin, checkpoints, emailActions, oauth, experience, support, onboarding, moderation, edgeContext = createEdgeContext(), verificationRequired = false, appOrigin, secureCookies = false, log = console.error }) {
   if (!store || !engine) throw new Error('store and engine are required');
   if (appOrigin && new URL(appOrigin).origin !== appOrigin) throw new Error('APP_ORIGIN must be an origin with no trailing slash');
   if (secureCookies && !appOrigin?.startsWith('https://')) throw new Error('Production requires an HTTPS APP_ORIGIN');
@@ -270,6 +270,13 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         if(!answer)throw notFound();
         return json(res,answer.status,answer.data);
       }
+      if (moderation && moderation.applies(method,relativePath)) await moderation.assertAllowed(user.id);
+      if (moderation && method==='GET' && relativePath==='/me/game-restriction') return json(res,200,await moderation.own(user.id));
+      if (moderation && moderation.matches(relativePath)) {
+        const answer=await moderation.handle({user,method,path:relativePath,body:method==='POST'?await body(req):{}});
+        if(!answer)throw notFound();
+        return json(res,answer.status,answer.data);
+      }
       if (adminPath && admin) {
         const hasBody = (method === 'POST' || method === 'PATCH')
           && (Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding']);
@@ -359,7 +366,15 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         return json(res,200,experience?experience.sanitize(worlds):worlds);
       }
       if (method === 'POST' && path === prefix + '/worlds') {
-        const { profile: profileInput, trackId = 'marketing', revisionId } = await body(req);
+        const input = await body(req);
+        const { profile: profileInput, trackId = 'marketing', revisionId, demoChoice } = input;
+        if (demoChoice!==undefined) {
+          if(trackId!=='marketing'||Object.keys(input).some(key=>!['trackId','profile','demoChoice'].includes(key)))
+            throw invalid('Демо можно перенести только в кофейню, без сохранения данных симуляции из браузера.');
+          if(!onboarding)throw new Problem(503,'DEMO_TRANSFER_UNAVAILABLE','Перенос демо сейчас недоступен.');
+          const profile=readProfile(profileInput,'marketing');
+          return json(res,201,await safeWorldResult(user,await onboarding.transferCafe(user.id,profile,demoChoice)));
+        }
         if (trackId==='authored'&&experience) return json(res,201,await safeWorldResult(user,await experience.startAuthored(user.id,revisionId,profileInput)));
         if (typeof trackId !== 'string' || !Object.hasOwn(jobByTrack,trackId)) throw invalid('Профессия пока недоступна.');
         const profile = readProfile(profileInput, trackId);

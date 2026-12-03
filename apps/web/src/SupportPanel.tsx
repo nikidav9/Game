@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import ModerationPanel from './ModerationPanel';
 
 type Api=<T>(path:string,method?:string,body?:unknown)=>Promise<T>;
 type CaseStatus='open'|'waiting_user'|'resolved';
@@ -7,7 +8,7 @@ type CaseMessage={id:string;actor:'player'|'support';createdAt:string;body:strin
 type CaseDetail=CaseSummary&{messages:CaseMessage[]};
 type Notification={id:string;type:string;title:string;caseId?:string|null;createdAt:string;readAt?:string|null};
 type Notifications={notifications:Notification[];unreadCount:number};
-type Props={api:Api;signedIn:boolean;mode?:'player'|'staff';onSignIn?:()=>void};
+type Props={api:Api;signedIn:boolean;mode?:'player'|'staff';staffRole?:string;onSignIn?:()=>void};
 const statusLabels:Record<CaseStatus,string>={open:'Открыто',waiting_user:'Ожидает ответа игрока',resolved:'Решено'};
 const dateFormatter=new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short'});
 const time=(s:string)=>{const date=new Date(s);return Number.isNaN(date.getTime())?'Время неизвестно':dateFormatter.format(date);};
@@ -17,7 +18,7 @@ const safeId=(value:string)=>encodeURIComponent(value);
 const subjectLimit=120,messageLimit=2000;
 const wrapText={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 
-export default function SupportPanel({api,signedIn,mode='player',onSignIn}:Props){
+export default function SupportPanel({api,signedIn,mode='player',staffRole,onSignIn}:Props){
   const staff=mode==='staff';
   const base=staff?'/support/inbox':'/support/cases';
   const [cases,setCases]=useState<CaseSummary[]>([]);
@@ -166,6 +167,7 @@ export default function SupportPanel({api,signedIn,mode='player',onSignIn}:Props
           <label className="form-field">Изменить статус<select value={status} disabled={pending} onChange={e=>setStatus(e.target.value as CaseStatus)}>{Object.entries(statusLabels).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></label>
           <button type="submit" className="secondary-button" disabled={pending||status===detail.status}>Сохранить статус</button>
         </form>}
+        {staff&&staffRole==='administrator'&&<ModerationPanel key={detail.id} caseId={detail.id} api={api} role={staffRole} disabled={pending||detailLoading}/>}
       </article>}
     </section>
     {!staff&&<section className="panel" aria-label="Уведомления SkillTools">

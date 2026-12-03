@@ -5,12 +5,14 @@ import { professions, jobs } from '../../../content/catalog.mjs';
 import { techTracks } from '../../../content/tech-tracks.mjs';
 import { marketingWorlds } from '../../../content/marketing-worlds.mjs';
 import { specialtyWorlds } from '../../../content/specialty-worlds.mjs';
+import { cafeDemoChoices } from '../../../content/cafe-demo.mjs';
 import type { Grade, TechDecision, TechState, TrackId, TrackDefinition } from './TechWorld';
 import type { AuthoredCampaign, AuthoredState } from './AuthoredWorld';
 import CampaignCheckpoints from './CampaignCheckpoints';
 import OfflineTurns, {queueOfflineTurn} from './OfflineTurns';
 import OfflinePractice from './OfflinePractice';
 import OfflineWorldPack from './OfflineWorldPack';
+import {CAFE_TRIAL_KEY,readCafeTrial,keepCafeTrial,forgetCafeTrial,type CafeTrial,type CafeDemoChoice} from './cafe-trial';
 
 const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds,...specialtyWorlds};
 const advancedJobs=new Set(['mobile-app','b2b']);
@@ -25,6 +27,7 @@ const AccountSecurity = lazy(()=>import('./AccountSecurity'));
 const AdminPanel = lazy(()=>import('./AdminPanel'));
 const LearningEvidence = lazy(()=>import('./LearningEvidence'));
 const PracticePanel = lazy(()=>import('./PracticePanel'));
+const ReviewLibrary = lazy(()=>import('./ReviewLibrary'));
 const PublishedPortfolio = lazy(()=>import('./PublishedPortfolio'));
 const PublicPortfolio = lazy(()=>import('./PublishedPortfolio').then(m=>({default:m.PublicPortfolio})));
 const PlanPanel = lazy(()=>import('./PlanPanel'));
@@ -93,7 +96,7 @@ const number = (value: number | null | undefined) => value == null ? '—' : new
 const percent = (value: number | null | undefined) => value == null ? '—' : number(value * 100) + '%';
 const controllerKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let csrf = '';
-class ApiError extends Error { constructor(public status: number, message: string, public grade?:Grade) { super(message); } }
+class ApiError extends Error { constructor(public status: number, message: string, public grade?:Grade, public code?:string) { super(message); } }
 async function api<T>(path:string,method='GET',body?:unknown):Promise<T> {
   const headers: Record<string,string> = {'Accept':'application/json'};
   if (body !== undefined) headers['Content-Type']='application/json';
@@ -104,7 +107,7 @@ async function api<T>(path:string,method='GET',body?:unknown):Promise<T> {
   if (typeof token === 'string') csrf=token;
   if (!res.ok) {
     const detail = payload.message ?? payload.error;
-    throw new ApiError(res.status, typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.join('. ') : res.status === 401 ? 'Войди в аккаунт.' : 'Запрос не выполнен. Попробуй ещё раз.', payload.grade?.passed===false&&typeof payload.grade?.message==='string'?payload.grade as Grade:undefined);
+    throw new ApiError(res.status, typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.join('. ') : res.status === 401 ? 'Войди в аккаунт.' : 'Запрос не выполнен. Попробуй ещё раз.', payload.grade?.passed===false&&typeof payload.grade?.message==='string'?payload.grade as Grade:undefined, typeof payload.code==='string'?payload.code:undefined);
   }
   return payload as T;
 }
@@ -138,11 +141,16 @@ function CampaignHistory({world}:{world:CafeWorld}) {
 }
 export default function App() {
   const [user,setUser]=useState<Account|null>(null);
+  const [trialDraft,setTrialDraft]=useState<CafeTrial|null>(readCafeTrial);
+  const [restrictionUntil,setRestrictionUntil]=useState<string|null>(null);
+  const migrateAfterAuth=useRef(false);
   const [online,setOnline]=useState(()=>navigator.onLine);
+  const [requestedPractice,setRequestedPractice]=useState<string|undefined>();
   const activeAccount=useRef<string|undefined>(undefined);
   activeAccount.current=user?.id;
   const [staff,setStaff]=useState<{accountId:string;role:StaffRole}|null>(null);
   const [worlds,setWorlds]=useState<World[]>([]);
+  const hasCafe=worlds.some(isCafeWorld);
   const [worldId,setWorldId]=useState<string>();
   const advancedUnlocked=worlds.some(w=>isCafeWorld(w)&&((w.state.week>=4&&w.state.chapter>=5)||['won','completed'].includes(w.state.status)));
   const world = worlds.find(w=>w.id===worldId) ?? worlds[0];
@@ -222,6 +230,33 @@ export default function App() {
     window.addEventListener('online',update);window.addEventListener('offline',update);
     return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};
   },[]);
+  useEffect(()=>{
+    const update=(event:StorageEvent)=>{if(event.key===CAFE_TRIAL_KEY||event.key===null)setTrialDraft(readCafeTrial());};
+    window.addEventListener('storage',update);
+    return()=>window.removeEventListener('storage',update);
+  },[]);
+  async function refreshRestriction(accountId:string){
+    try{
+      const data=await api<{restriction:{expiresAt:string}|null}>('/me/game-restriction');
+      const until=data.restriction?.expiresAt;
+      if(activeAccount.current===accountId)setRestrictionUntil(typeof until==='string'&&Date.parse(until)>Date.now()?until:null);
+    }catch{/* Existing sessions still work with deployments lacking the optional banner. */}
+  }
+  useEffect(()=>{
+    if(user)void refreshRestriction(user.id);
+    else setRestrictionUntil(null);
+  },[user?.id]);
+  useEffect(()=>{
+    if(!restrictionUntil)return;
+    let timer:number;
+    const schedule=()=>{
+      const remaining=Date.parse(restrictionUntil)-Date.now();
+      if(remaining<=0){setRestrictionUntil(null);return;}
+      timer=window.setTimeout(schedule,Math.min(remaining+150,2_000_000_000));
+    };
+    schedule();
+    return()=>window.clearTimeout(timer);
+  },[restrictionUntil]);
   useEffect(()=>{
     const preference=window.matchMedia('(prefers-reduced-motion: reduce)');
     const update=(event:MediaQueryListEvent)=>setReduceMotion(event.matches);
@@ -310,8 +345,26 @@ export default function App() {
   useEffect(()=>setTaskGrade(undefined),[world?.id]);
   function go(to:Screen) {setScreen(to);setFailure('');setFeedback('');if(to!=='professions'){setJob(null);setProfession(null);}if(to!=='community')setSelectedAuthored(null);}
   function open(to:Dialog) {setModal(to);setFailure('');setLessonIndex(null);}
-  function authMode(value:'register'|'login') {setMode(value);setEmailToken('');open('auth');}
+  function authMode(value:'register'|'login',forTrial=false) {migrateAfterAuth.current=forTrial;setMode(value);setEmailToken('');open('auth');}
   function authenticateForEmailChange(){setMode('login');open('auth');}
+  function beginGuestTransfer(){
+    authMode('register',true);
+  }
+  function keepGuestTrial(choice:CafeDemoChoice){
+    const {draft,persisted}=keepCafeTrial(choice);
+    setTrialDraft(draft);beginGuestTransfer();
+    if(!persisted)setFailure('Браузер не сохранил черновик между сеансами. Не закрывай эту страницу до переноса.');
+  }
+  function discardGuestTrial(){
+    if(trialDraft)forgetCafeTrial(trialDraft.localId);
+    setTrialDraft(null);migrateAfterAuth.current=false;
+  }
+  function selectCafeForTrial(){
+    if(!user){beginGuestTransfer();return;}
+    if(!canPlay(user)){go('profile');return;}
+    if(hasCafe)return;
+    go('professions');setProfession('marketing');setJob('cafe');
+  }
   function openEmail(value:'forgot'|'resend'|'change-request',address=user?.email??''){
     setEmailMode(value);setEmailValue(address);setEmailToken('');setEmailNotice('');open('email');
   }
@@ -373,11 +426,14 @@ export default function App() {
       const data=getUser(await api<Account|{user:Account}>('/me'));
       const list=canPlay(data)?getWorlds(await api<World[]|{worlds:World[]}>('/worlds')):[];
       setUser(data); setWorlds(list);setWorldId(list[0]?.id); setModal(emailMode==='change-email'&&emailToken?'email':null);
-      setScreen(!canPlay(data)?'profile':screen==='pro'?'pro':screen==='support'?'support':selectedAuthored?'community':list.length?'world':'professions');
+      if(canPlay(data)&&migrateAfterAuth.current&&trialDraft&&!list.some(isCafeWorld)){
+        setScreen('professions');setProfession('marketing');setJob('cafe');
+      }else setScreen(!canPlay(data)?'profile':screen==='pro'?'pro':screen==='support'?'support':selectedAuthored?'community':list.length?'world':'professions');
+      migrateAfterAuth.current=false;
     } catch(e) {setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
   function handleSignedOut(){
-    csrf='';activeAccount.current=undefined;setUser(null);setStaff(null);setWorlds([]);setWorldId(undefined);setAvatar(avatarDefault);setTaskGrade(undefined);
+    csrf='';activeAccount.current=undefined;setUser(null);setStaff(null);setRestrictionUntil(null);setWorlds([]);setWorldId(undefined);setAvatar(avatarDefault);setTaskGrade(undefined);
     setModal(null);setDecision(nextDecision);setMotionChoice(null);setSound(false);setSettingsPending(false);retry.current=null;go('world');
   }
   async function logout() {
@@ -428,17 +484,37 @@ export default function App() {
     try{
       const next=getWorld(await api<World|{world:World}>('/worlds','POST',{trackId:'authored',revisionId,profile:{...avatar,name:authoredName}}));
       setWorlds(before=>[next,...before.filter(w=>w.id!==next.id)]);setWorldId(next.id);go('world');
-    }catch(error){setFailure(errorText(error));}
+    }catch(error){setFailure(errorText(error));if(error instanceof ApiError&&error.code==='GAME_RESTRICTED')void refreshRestriction(user.id);}
     finally{actionBusy.current=false;setPosting(false);}
   }
   async function startWorld(event:FormEvent<HTMLFormElement>) {
     event.preventDefault(); if(!selectedJob||actionBusy.current||advancedJobs.has(selectedJob.id)&&!advancedUnlocked)return;
     if(user&&!canPlay(user)){go('profile');return;}
+    const submitter=(event.nativeEvent as SubmitEvent).submitter;
+    const wantsTransfer=submitter?.getAttribute('value')==='transfer-cafe-trial';
+    const draft=wantsTransfer&&selectedJob.id==='cafe'&&!hasCafe?trialDraft:null;
+    if(wantsTransfer&&!draft){setFailure('Пробный ход не найден или в аккаунте уже есть кофейня.');return;}
     actionBusy.current=true;setPosting(true);setFailure('');
     try {
-      const created = getWorld(await api<World|{world:World}>('/worlds','POST',{trackId:trackForJob(selectedJob),profile:{...avatar,profession:selectedJob.professionId,campaign:selectedJob.id}}));
-      setWorlds(ws=>[created,...ws.filter(w=>w.id!==created.id)]);setWorldId(created.id);go('world');if(isCafeWorld(created))open('owner');
-    } catch(e){setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
+      const payload={trackId:trackForJob(selectedJob),profile:{...avatar,profession:selectedJob.professionId,campaign:selectedJob.id},...(draft?{demoChoice:draft.choice}:{})};
+      const created=getWorld(await api<World|{world:World}>('/worlds','POST',payload));
+      setWorlds(ws=>{
+        const current=ws.find(w=>w.id===created.id);
+        return current&&current.version>created.version?ws:[created,...ws.filter(w=>w.id!==created.id)];
+      });
+      setWorldId(created.id);go('world');
+      if(draft){
+        forgetCafeTrial(draft.localId);
+        setTrialDraft(previous=>previous?.localId===draft.localId?null:previous);
+        setFeedback('Пробная неделя сохранена. Итог пересчитан на сервере.');
+      }else if(isCafeWorld(created))open('owner');
+    }catch(error){
+      setFailure(errorText(error));
+      if(user&&error instanceof ApiError&&error.code==='GAME_RESTRICTED')void refreshRestriction(user.id);
+      if(draft&&error instanceof ApiError&&error.status===409){
+        try{setWorlds(getWorlds(await api<World[]|{worlds:World[]}>('/worlds')));}catch{/* Keep the draft and existing world list. */}
+      }
+    }finally{actionBusy.current=false;setPosting(false);}
   }
   async function applyDecision(input:Decision|TechDecision):Promise<boolean> {
     if(!world||actionBusy.current)return false;actionBusy.current=true;setPosting(true);setFailure('');setTaskGrade(undefined);
@@ -471,6 +547,7 @@ export default function App() {
       window.setTimeout(()=>live.current?.focus(),0);
       return true;
     } catch(e){
+      if(user&&e instanceof ApiError&&e.code==='GAME_RESTRICTED')void refreshRestriction(user.id);
       if(e instanceof ApiError && e.status===409) {
         try {
           const fresh=getWorlds(await api<World[]|{worlds:World[]}>('/worlds'));
@@ -524,6 +601,7 @@ export default function App() {
   const coach = authoredWorld ? 'Прочитай эпизод и выбери, как продолжить.' : techWorld ? (techWorld.state.status==='active'?'Проверь решение в своей рабочей лаборатории.':'Посмотри итог в журнале проекта.') : state?.status==='won' ? 'Цель достигнута! Посмотри, как изменился мир.' : state ? 'Решение на этой неделе меняет следующую.' : 'Начни в «Зерне» и приведи первых постоянных гостей.';
   const selectedLesson=lessonIndex===null?lesson:lessons[lessonIndex]??lesson;
   const avatarName=world?.profile?.name ?? state?.profile?.name ?? user?.name ?? 'Путешественник';
+  const trialTitle=trialDraft&&cafeDemoChoices.find(choice=>choice.id===trialDraft.choice)?.title;
   const worldClosed = !!state && (state.status==='won' || state.status==='completed' || state.status==='lost');
   const errorBlock = failure ? <p className="notice" role="alert">{failure}</p> : null;
   const playButton = user ? <button className="gold-button" onClick={()=>go('professions')}>Выбрать профессию</button> : <button className="gold-button" onClick={()=>authMode('register')}>Начать приключение</button>;
@@ -556,8 +634,14 @@ export default function App() {
       </aside>
 
       <main className="main-panel" id="main">
+        {user&&restrictionUntil&&<section className="panel" aria-label="Ограничение игровых действий"><p role="status" className="notice">Игровые действия временно ограничены до <time dateTime={restrictionUntil}>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short'}).format(new Date(restrictionUntil))}</time>. Поддержка остаётся доступна.</p><button className="secondary-button" onClick={()=>go('support')}>Открыть поддержку</button></section>}
         {pending ? <section className="panel" aria-busy="true"><p>Загружаем твой мир…</p></section> : <>
           {!modal && errorBlock}
+          {!modal&&trialDraft&&(screen==='world'||screen==='professions')&&!(user&&screen==='professions'&&selectedJob?.id==='cafe'&&!hasCafe)&&<section className="panel" aria-label="Сохранённая пробная неделя">
+            <h2>Сохранённая пробная неделя</h2><p>{trialTitle}</p>
+            {user&&hasCafe?<p>В этом аккаунте уже есть кофейня. Пробный ход не заменит её и не изменит результаты.</p>:<button className="gold-button" onClick={selectCafeForTrial}>Продолжить перенос</button>}{' '}
+            <button className="secondary-button" onClick={discardGuestTrial}>Убрать пробный ход</button>
+          </section>}
           {!modal && feedback && <div className="feedback" role="status" tabIndex={-1} ref={live}>{feedback}</div>}
           {techWorld && isTechnicalPage(screen) && <Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем профессиональный мир…</p></section>}><TechWorld key={`${techWorld.id}:${techWorld.state.chapter}`} world={techWorld} page={screen} posting={posting} motion={motion} grade={taskGrade} advance={applyDecision} onBrowse={()=>go('professions')}/></Suspense>}
           {authoredWorld&&isTechnicalPage(screen)&&<Suspense fallback={<section className="panel" aria-busy="true"><p>Загружаем сценарий…</p></section>}><AuthoredWorld key={`${authoredWorld.id}:${authoredWorld.state.currentNode}:${authoredWorld.state.period}`} world={authoredWorld} page={screen} posting={posting} advance={applyDecision} onBrowse={()=>go('community')}/></Suspense>}
@@ -572,7 +656,7 @@ export default function App() {
                 </div>
               </>}
             </section>
-            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo/></Suspense>}<OfflinePractice/><OfflineWorldPack/></>}
+            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo onKeepTrial={keepGuestTrial}/></Suspense>}<OfflinePractice/><OfflineWorldPack/></>}
             {latest && <section className="panel results"><div className="panel-heading"><h2>Итоги недели {latest.week}</h2></div><p>{latest.feedback}</p>{latest.visualChanges && <p>{latest.visualChanges}</p>}{latest.competitiveEvent && <p>{latest.competitiveEvent}</p>}{latest.branch in branchHints && <p>{branchHints[latest.branch as keyof typeof branchHints]}</p>}<MetricGrid report={latest} simple/><button className="secondary-button" onClick={()=>open('finances')}>Полный финансовый отчёт</button></section>}
             {state?.forecast && <section className="panel"><h2>Прогноз на 12 недель</h2><p>Ожидаемая прибыль: <strong>{money(state.forecast.totalProfit)}</strong>. Убыточных недель: <strong>{state.forecast.badWeeks}</strong>. Риск: <strong>{({high:'высокий',medium:'средний',low:'низкий'} as Record<string,string>)[state.forecast.risk]}</strong>.</p><details><summary>План по неделям</summary><div className="table-scroll"><table><thead><tr><th>Неделя</th><th>Визиты</th><th>Реклама</th><th>Прибыль</th></tr></thead><tbody>{state.forecast.weeks.map(w=><tr key={w.week}><th scope="row">{w.week}</th><td>{number(w.visits)}</td><td>{money(w.marketing)}</td><td>{money(w.profit)}</td></tr>)}</tbody></table></div></details></section>}
             {world && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ТЕКУЩАЯ ГЛАВА</p><h2>{lesson.title}</h2></div></div><p>{worldClosed ? state?.status==='won' ? 'Кампания завершена успешно.' : 'Кампания завершена. Итоги доступны в проектах.' : lesson.owner}</p>{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Открыть рекламный кабинет</button>}</section>}
@@ -587,7 +671,9 @@ export default function App() {
                 <label className="form-field">Имя героя<input required maxLength={40} autoComplete="off" value={avatar.name} onChange={e=>setAvatar(p=>({...p,name:e.target.value}))}/></label>
                 {([['appearance','Внешность',['Смуглая','Светлая','Тёмная']],['hair','Причёска',['Короткая','Волнистая','Собранная']],['hairColor','Цвет волос',['Каштановые','Рыжие','Серебристые']],['clothing','Цвет одежды',['Фиолетовый','Синий','Зелёный']],['avatar','Аватар',['Путешественник','Искатель','Следопыт']],['goal','Цель',['Испытать профессию','Развить навыки','Собрать портфолио']],['level','Уровень',['Начинающий','Знаком с основами']]] as const).map(([key,label,values])=><label className="form-field" key={key}>{label}<select value={avatar[key]} onChange={e=>setAvatar(p=>({...p,[key]:e.target.value}))}>{values.map(v=><option key={v}>{v}</option>)}</select></label>)}
               </div>
-              <button type="submit" className="gold-button" disabled={posting}>{posting?'Открываем кофейню…':'Начать работу'}</button>{' '}
+              {selectedJob.id==='cafe'&&trialDraft&&!hasCafe&&<div className="feedback"><p>Сохранён выбор из пробной недели: <strong>{trialTitle}</strong>.</p><p>Если начнёшь с пробной недели, сервер пересчитает её результат. Другие миры не изменятся.</p></div>}
+              <button type="submit" className={selectedJob.id==='cafe'&&trialDraft&&!hasCafe?'secondary-button':'gold-button'} disabled={posting}>{posting?'Создаём мир…':selectedJob.id==='cafe'&&trialDraft&&!hasCafe?'Начать с нуля':'Начать работу'}</button>{' '}
+              {selectedJob.id==='cafe'&&trialDraft&&!hasCafe&&<button type="submit" value="transfer-cafe-trial" className="gold-button" disabled={posting}>{posting?'Сохраняем…':'Создать с пробной неделей'}</button>}{' '}
               <button type="button" className="secondary-button" onClick={()=>setJob(null)}>Назад к профессиям</button>
             </form> : selectedProfession ? <>
               <button className="secondary-button" onClick={()=>setProfession(null)}>Все профессии</button>
@@ -620,8 +706,9 @@ export default function App() {
           </section>}
           {screen==='tasks' && !techWorld && !authoredWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
           {screen==='library' && <section className="panel"><h1>Библиотека знаний</h1><p>Короткие материалы по профессиям. Их можно открыть в любой момент.</p><h2>Маркетинг</h2>{lessons.map(l=><details key={l.title}><summary>{l.title} · {l.note}</summary><p>{l.lesson}</p><p><strong>Пример:</strong> {l.example}</p></details>)}<h2>Словарь метрик</h2>{glossary.map(item=><details key={item.term}><summary>{item.term} · {item.name}</summary><p><strong>{item.formula}</strong></p><p>{item.meaning}</p></details>)}{Object.entries(guidedTracks).map(([id,t])=><div key={id}><h2>{t.title}</h2>{t.chapters.map(c=><details key={c.id}><summary>{c.title}</summary><p>{c.lesson}</p><p><strong>Навыки:</strong> {c.skills.join(', ')}</p></details>)}</div>)}</section>}
+          {screen==='library'&&<Suspense fallback={null}><ReviewLibrary api={api} onPractice={id=>{setRequestedPractice(id);go('skills');}}/></Suspense>}
           {screen==='skills' && !techWorld && !authoredWorld && <section className="panel"><h1>Навыки</h1><p>{state?.week ? 'По отмеченным темам ты уже применял знания на практике.' : 'Примени знания в игре, чтобы здесь появились изученные темы.'}</p><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title}><span>{state?.history?.some(h=>h.chapter===i+1)?'✓':'◇'}</span><b>{l.note}</b><button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Материал</button></li>)}</ol></section>}
-          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user}/><ProWorkshops key={'pro:'+(user?.id??'guest')} api={api} signedIn={!!user} onPlans={()=>go('pro')}/></Suspense>}
+          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user} requestedTaskId={requestedPractice}/><ProWorkshops key={'pro:'+(user?.id??'guest')} api={api} signedIn={!!user} onPlans={()=>go('pro')}/></Suspense>}
           {world&&user&&(screen==='tasks'||screen==='projects')&&<CampaignCheckpoints<World> key={world.id} worldId={world.id} api={api} onRestored={next=>acceptRestored(next,user.id)}/>}
           {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSynced={next=>acceptSynced(next,user.id)}/>}
           {user&&world&&(screen==='world'||screen==='projects')&&<OfflineWorldPack key={user.id+':'+world.id} world={world}/>}
@@ -635,7 +722,7 @@ export default function App() {
           {screen==='pro'&&<Suspense fallback={null}><PlanPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')} onPractice={()=>go('skills')}/></Suspense>}
           {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звук подтверждённого хода</label></div><p>{user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
-          {screen==='settings'&&user&&staff?.accountId===user.id&&['support','administrator'].includes(staff.role)&&<Suspense fallback={<p aria-busy="true">Загружаем входящие обращения…</p>}><SupportPanel key={'staff:'+user.id} api={api} signedIn mode="staff"/></Suspense>}
+          {screen==='settings'&&user&&staff?.accountId===user.id&&['support','administrator'].includes(staff.role)&&<Suspense fallback={<p aria-busy="true">Загружаем входящие обращения…</p>}><SupportPanel key={'staff:'+user.id} api={api} signedIn mode="staff" staffRole={staff.role}/></Suspense>}
         </>}
       </main>
       <aside className="status-panel" aria-label="Статистика мира">
@@ -647,11 +734,11 @@ export default function App() {
       </aside>
     </div>
     <nav className="mobile-nav" aria-label="Мобильная навигация">{([['world','⌂ Мир'],['professions','✦ Карта'],['tasks','⚔ Задачи'],['library','▤ Знания'],['profile','♙ Профиль'],['settings','⚙']] as [Screen,string][]).map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={screen===id?'page':undefined} aria-label={id==='settings'?'Настройки':undefined}>{label}</button>)}</nav>
-    {modal && dialogTitle && <Modal title={dialogTitle} onClose={()=>{setModal(null);setFailure('');setEmailToken('');}}>
+    {modal && dialogTitle && <Modal title={dialogTitle} onClose={()=>{setModal(null);setFailure('');setEmailToken('');migrateAfterAuth.current=false;}}>
       {modal==='auth' && <form onSubmit={authenticate}>
         <div className="form-grid"><label className="form-field">Электронная почта<input type="email" autoComplete="email" name="email" required/></label><label className="form-field">Пароль<input type="password" autoComplete={mode==='register'?'new-password':'current-password'} name="password" minLength={8} required/></label></div>
         {mode==='register'&&<p>Пароль должен содержать минимум 8 символов.</p>}{errorBlock}<button type="submit" className="gold-button" disabled={posting}>{posting?'Подожди…':mode==='register'?'Зарегистрироваться':'Войти'}</button>{' '}
-        <button type="button" className="secondary-button" onClick={()=>authMode(mode==='register'?'login':'register')}>{mode==='register'?'У меня есть аккаунт':'Новый аккаунт'}</button>
+        <button type="button" className="secondary-button" onClick={()=>authMode(mode==='register'?'login':'register',migrateAfterAuth.current)}>{mode==='register'?'У меня есть аккаунт':'Новый аккаунт'}</button>
       </form>}
       {modal==='auth'&&providers.length>0&&!(emailMode==='change-email'&&emailToken)&&<div className="scene-controls">{providers.map(p=><button key={p} type="button" className="secondary-button" disabled={posting} onClick={()=>void beginOAuth(p)}>Войти через {providerLabels[p]}</button>)}</div>}
       {modal==='auth'&&mode==='login'&&emailActions&&!(emailMode==='change-email'&&emailToken)&&<p><button className="secondary-button" onClick={()=>openEmail('forgot')}>Забыли пароль?</button>{' '}<button className="secondary-button" onClick={()=>openEmail('resend')}>Подтвердить почту</button></p>}

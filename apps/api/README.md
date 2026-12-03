@@ -67,6 +67,22 @@ disable future support notifications without closing any of their cases.
 Their case history and preferences are part of the account export. Deletion
 removes their cases, messages and notifications with foreign-key cascades.
 
+## Café demo and moderation
+
+A signed-in player can explicitly send `demoChoice: "nearby"` or `"wide"` with
+their first café world in `POST /api/v1/worlds`. The API simulates the preset
+itself and commits the turn, checkpoint and transfer receipt together. It never
+overwrites an existing café. The same choice replays the live world without
+granting progress again.
+
+An administrator can temporarily pause ordinary players' gameplay mutations
+from an actual support case. Durations are 1, 24, 72 or 168 hours; every apply or
+revoke operation has an audit reason. Revoke checks the specific reviewed
+restriction ID. A restricted player can still read their world and account,
+contact support, change settings, export data and delete their account.
+`GET /api/v1/me/game-restriction` reveals only an active expiration time to the
+affected account, not the administrative notes.
+
 ## Grading
 
 A deployed instance can set `GRADER_URL` to the internal hostname of the separate

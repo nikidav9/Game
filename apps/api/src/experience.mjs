@@ -1,6 +1,9 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {Problem} from './problems.mjs';
+import {assertGameAllowed} from './moderation.mjs';
 import {practiceTasks} from '../../../content/practice-bank.mjs';
+import {reviewLessons} from '../../../content/review-lessons.mjs';
+import {getDiagnostic,evaluateDiagnostic,diagnosticTracks} from '../../../packages/learning/diagnostic.mjs';
 import {proWorkshops,proWorkshopTasks} from '../../../content/pro-workshops.mjs';
 import {evaluateProWorkshop} from '../../../packages/pro-workshops/index.mjs';
 import {professions,jobs} from '../../../content/catalog.mjs';
@@ -40,6 +43,11 @@ async function transaction(pool,callback){
   finally{c.release()}
 }
 const lock=(c,user,scope)=>c.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[user,scope]);
+async function lockGameUser(c,userId){
+  const owner=await c.query('SELECT id FROM skilltools_users WHERE id=$1 FOR SHARE',[userId]);
+  if(!owner.rowCount)throw new Problem(401,'AUTH_REQUIRED','Войди, чтобы продолжить.');
+  await assertGameAllowed(c,userId);
+}
 function positive(x){return Number.isSafeInteger(x)&&x>=0?x:0}
 function publicProject(state){
   const raw=typeof state.trackId==='string'?state.trackId:'marketing';
@@ -93,7 +101,13 @@ export function createExperience(pool){
       if(!row)throw missing();
       return found(row);
     }
-    if(path==='/learning/tasks')return found(practiceTasks);
+    if(path==='/learning/tasks')return found(practiceTasks.map(({hints,...task})=>({...task,hintCount:hints?.length??0})));
+    if(path==='/learning/review-lessons')return found(reviewLessons);
+    if(path==='/learning/diagnostic')return found({tracks:diagnosticTracks});
+    const diagnostic=/^\/learning\/diagnostic\/([a-z]+)$/.exec(path);
+    if(diagnostic){
+      try{return found(getDiagnostic(diagnostic[1]))}catch{throw missing()}
+    }
     const match=/^\/portfolio\/public\/([^/]+)$/.exec(path);
     if(match){
       if(!SLUG.test(match[1]))throw missing();
@@ -120,6 +134,7 @@ export function createExperience(pool){
     const inputHash=createHash('sha256').update(body.taskId).update('\0').update(packed).digest('hex');
     return transaction(pool,async c=>{
       await lock(c,userId,'learning');
+      await lockGameUser(c,userId);
       const {rows:[prior]}=await c.query('SELECT input_hash,result FROM skilltools_learning_attempts WHERE user_id=$1 AND idempotency_key=$2',[userId,body.idempotencyKey]);
       if(prior){
         if(prior.input_hash!==inputHash)throw new Problem(409,'KEY_REUSED','Ключ уже использован для другой попытки.');
@@ -129,8 +144,12 @@ export function createExperience(pool){
       let grade;
       try{grade=evaluatePractice(body.taskId,body.answer)}catch{throw invalid('Проверь формат ответа.')}
       if(!grade.valid)throw invalid('Проверь формат ответа.');
+      const {rows:[revealed]}=await c.query('SELECT viewed FROM skilltools_learning_hints WHERE user_id=$1 AND task_id=$2',[userId,task.id]);
+      const hintsUsed=revealed?.viewed??0;
+      grade={...grade,hintsUsed};
       const model=applyEvidence(current?.model??null,grade,new Date().toISOString());
       const result={grade,progress:{...model,skillId:task.skillId}};
+      if(hintsUsed)await c.query('UPDATE skilltools_learning_hints SET viewed=0 WHERE user_id=$1 AND task_id=$2',[userId,task.id]);
       await c.query(`INSERT INTO skilltools_learning_progress(user_id,skill_id,model) VALUES($1,$2,$3)
         ON CONFLICT(user_id,skill_id) DO UPDATE SET model=EXCLUDED.model,updated_at=now()`,[userId,task.skillId,model]);
       await c.query('INSERT INTO skilltools_learning_attempts(user_id,idempotency_key,input_hash,task_id,result) VALUES($1,$2,$3,$4,$5)',[userId,body.idempotencyKey,inputHash,body.taskId,result]);
@@ -164,6 +183,7 @@ export function createExperience(pool){
     const inputHash=createHash('sha256').update('pro:').update(task.id).update('\0').update(packed).digest('hex');
     return transaction(pool,async c=>{
       await lock(c,userId,'learning');
+      await lockGameUser(c,userId);
       if(!(await c.query(activeProSql,[userId])).rowCount)throw proRequired();
       const {rows:[prior]}=await c.query('SELECT input_hash,result FROM skilltools_learning_attempts WHERE user_id=$1 AND idempotency_key=$2',[userId,body.idempotencyKey]);
       if(prior){
@@ -188,6 +208,47 @@ export function createExperience(pool){
     });
   }
   async function authRoute({user,method,path,body}){
+    if(path==='/learning/hints'&&method==='POST'){
+      if(!plain(body)||Object.keys(body).some(k=>!['taskId','index'].includes(k))||typeof body.taskId!=='string'||
+        !Number.isInteger(body.index)||body.index<0||body.index>=20)throw invalid('Укажи подсказку к заданию.');
+      const task=taskById.get(body.taskId);
+      if(!task?.hints?.[body.index])throw missing();
+      return transaction(pool,async c=>{
+        await lock(c,user.id,'learning');
+        await lockGameUser(c,user.id);
+        const {rows:[latest]}=await c.query('SELECT viewed FROM skilltools_learning_hints WHERE user_id=$1 AND task_id=$2',[user.id,task.id]);
+        const old=latest?.viewed??0;
+        if(body.index>old)throw new Problem(409,'HINT_ORDER','Открой подсказки по порядку.');
+        const count=Math.max(old,body.index+1);
+        if(count>old)await c.query(`INSERT INTO skilltools_learning_hints(user_id,task_id,viewed,total_reveals)
+          VALUES($1,$2,$3,1) ON CONFLICT(user_id,task_id) DO UPDATE SET viewed=EXCLUDED.viewed,total_reveals=skilltools_learning_hints.total_reveals+1`,[user.id,task.id,count]);
+        return found({taskId:task.id,index:body.index,text:task.hints[body.index],total:task.hints.length});
+      });
+    }
+    const diagnostic=/^\/learning\/diagnostic\/([a-z]+)$/.exec(path);
+    if(diagnostic&&method==='POST'){
+      if(!plain(body)||!Array.isArray(body.answers)||body.answers.length>8||Buffer.byteLength(JSON.stringify(body.answers))>12000)
+        throw invalid('Проверь ответы диагностики.');
+      const track=diagnostic[1];
+      try{getDiagnostic(track)}catch{throw missing()}
+      const {rows}=await pool.query('SELECT skill_id,model FROM skilltools_learning_progress WHERE user_id=$1',[user.id]);
+      const bySkill=Object.fromEntries(rows.map(r=>[r.skill_id,r.model]));
+      let result;
+      try{result=evaluateDiagnostic(track,body.answers,new Date().toISOString(),bySkill)}catch(error){
+        if(error instanceof TypeError||error instanceof RangeError)throw invalid('Ответь хотя бы на два задания и проверь формат.');
+        throw error;
+      }
+      await transaction(pool,async c=>{
+        await lockGameUser(c,user.id);
+        await c.query(`INSERT INTO skilltools_learning_diagnostics(user_id,track,result) VALUES($1,$2,$3)
+          ON CONFLICT(user_id,track) DO UPDATE SET result=EXCLUDED.result,updated_at=now()`,[user.id,track,result]);
+      });
+      return found(result);
+    }
+    if(path==='/learning/diagnostics'&&method==='GET'){
+      const {rows}=await pool.query('SELECT result FROM skilltools_learning_diagnostics WHERE user_id=$1 ORDER BY updated_at DESC',[user.id]);
+      return found(rows.map(r=>r.result));
+    }
     if(path==='/learning/pro/tasks'&&method==='GET')return found(await proProgress(user.id));
     if(path==='/learning/pro/attempts'&&method==='POST')return {status:201,data:await proAttempt(user.id,body)};
     if((path==='/learning/progress'||path==='/me/skills')&&method==='GET')return found(await progress(user.id));
@@ -220,11 +281,14 @@ export function createExperience(pool){
     if(path==='/learning/attempts'&&method==='POST')return {status:201,data:await attempt(user.id,body)};
     if(path==='/me/entitlements/pro-preview'&&method==='POST'){
       if(!plain(body)||Object.keys(body).length)throw invalid('Для бесплатного доступа не нужны платёжные данные и параметры.');
-      await pool.query(`INSERT INTO skilltools_entitlements(user_id,resource,expires_at) VALUES($1,'pro-preview',NULL)
-        ON CONFLICT(user_id,resource) DO UPDATE SET expires_at=NULL
-        WHERE skilltools_entitlements.expires_at IS NOT NULL AND skilltools_entitlements.expires_at<=now()`,[user.id]);
-      const {rows}=await pool.query('SELECT resource,expires_at AS "expiresAt" FROM skilltools_entitlements WHERE user_id=$1 AND (expires_at IS NULL OR expires_at>now())',[user.id]);
-      return found({plan:'pro-preview',billingEnabled:false,entitlements:rows});
+      return transaction(pool,async c=>{
+        await lockGameUser(c,user.id);
+        await c.query(`INSERT INTO skilltools_entitlements(user_id,resource,expires_at) VALUES($1,'pro-preview',NULL)
+          ON CONFLICT(user_id,resource) DO UPDATE SET expires_at=NULL
+          WHERE skilltools_entitlements.expires_at IS NOT NULL AND skilltools_entitlements.expires_at<=now()`,[user.id]);
+        const {rows}=await c.query('SELECT resource,expires_at AS "expiresAt" FROM skilltools_entitlements WHERE user_id=$1 AND (expires_at IS NULL OR expires_at>now())',[user.id]);
+        return found({plan:'pro-preview',billingEnabled:false,entitlements:rows});
+      });
     }
     if(path==='/me/entitlements'&&method==='GET'){
       const {rows}=await pool.query('SELECT resource,expires_at AS "expiresAt" FROM skilltools_entitlements WHERE user_id=$1 AND (expires_at IS NULL OR expires_at>now())',[user.id]);
@@ -265,6 +329,7 @@ export function createExperience(pool){
     if(typeof revisionId!=='string'||!UUID.test(revisionId))throw missing();
     const profile=safeProfile(profileInput);
     return transaction(pool,async c=>{
+      await lockGameUser(c,userId);
       const {rows:[revision]}=await c.query(`SELECT id AS "revisionId",slug,title,revision,graph FROM skilltools_content_revisions
         WHERE id=$1 AND status='published' FOR SHARE`,[revisionId]);
       if(!revision)throw missing();
@@ -291,7 +356,8 @@ export function createExperience(pool){
     const {rows:links}=await pool.query('SELECT id,slug,data,created_at AS "createdAt" FROM skilltools_public_portfolios WHERE user_id=$1 ORDER BY created_at',[userId]);
     const {rows:[preferences]}=await pool.query('SELECT motion,sound FROM skilltools_preferences WHERE user_id=$1',[userId]);
     const {rows:workshopProgress}=await pool.query('SELECT workshop_id AS "workshopId",task_id AS "taskId",completed_at AS "completedAt" FROM skilltools_pro_workshop_progress WHERE user_id=$1 ORDER BY completed_at',[userId]);
-    return {learning:await progress(userId),portfolioLinks:links,preferences:preferences??{motion:null,sound:false},workshopProgress};
+    const {rows:diagnostics}=await pool.query('SELECT result FROM skilltools_learning_diagnostics WHERE user_id=$1 ORDER BY updated_at DESC',[userId]);
+    return {learning:await progress(userId),portfolioLinks:links,preferences:preferences??{motion:null,sound:false},workshopProgress,diagnostics:diagnostics.map(r=>r.result)};
   }
   return {publicRoute,authRoute,startAuthored,prepareAuthoredEvaluation,activity,exported,sanitize:normalizeAuthoredPayload};
 }

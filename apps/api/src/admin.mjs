@@ -211,9 +211,11 @@ export function createAdmin(pool) {
         `);
         const {rows:[education]}=await pool.query(`
           SELECT
-            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days') AS practiceAttempts,
-            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days' AND result->'grade'->>'passed'='true') AS passedPractice,
-            (SELECT count(*)::int FROM skilltools_entitlements WHERE resource='pro-preview' AND (expires_at IS NULL OR expires_at>now())) AS activeFreePro
+            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days') AS "practiceAttempts",
+            (SELECT count(*)::int FROM skilltools_learning_attempts WHERE created_at>=now()-interval '30 days' AND result->'grade'->>'passed'='true') AS "passedPractice",
+            (SELECT count(*)::int FROM skilltools_entitlements WHERE resource='pro-preview' AND (expires_at IS NULL OR expires_at>now())) AS "activeFreePro",
+            (SELECT COALESCE(sum(total_reveals),0)::int FROM skilltools_learning_hints) AS "learningHints",
+            (SELECT count(*)::int FROM skilltools_learning_diagnostics WHERE updated_at>=now()-interval '30 days') AS "recentDiagnostics"
         `);
         return ok({days:30,...counts,...activity,...education,byTrack,byChapter,
           retention:retention.map(x=>({...x,rate:x.mature?x.returned/x.mature:null}))});

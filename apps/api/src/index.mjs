@@ -4,6 +4,8 @@ import { createAdmin } from './admin.mjs';
 import { createCheckpoints } from './checkpoints.mjs';
 import { createExperience } from './experience.mjs';
 import { createSupport } from './support.mjs';
+import { createOnboarding } from './onboarding.mjs';
+import { createModeration } from './moderation.mjs';
 import { createEmailActions, makeSmtpSender } from './email-actions.mjs';
 import { createOAuth, loadOAuthProviders } from './oauth.mjs';
 import { makePool, migrate, postgresStore } from './store.mjs';
@@ -29,7 +31,7 @@ if (smtpRequested) {
 }
 const pool = makePool(process.env.DATABASE_URL);
 if (process.env.AUTO_MIGRATE === '1') await migrate(pool);
-else await pool.query('SELECT user_id FROM skilltools_notification_preferences LIMIT 0');
+else await pool.query('SELECT user_id FROM skilltools_learning_diagnostics LIMIT 0');
 const store = postgresStore(pool);
 const emailActions = send ? createEmailActions({store,origin:appOrigin,send}) : undefined;
 const oauth = useOAuth ? createOAuth({store,providers:oauthProviders,origin:appOrigin}) : undefined;
@@ -50,7 +52,7 @@ const edgeContext=createEdgeContext({
   } : undefined,
 });
 const server = createApi({ store, engine, edgeContext, gradeTech, admin: createAdmin(pool), checkpoints:createCheckpoints(pool),
-  experience:createExperience(pool), support:createSupport(pool), emailActions, oauth, verificationRequired, appOrigin, secureCookies });
+  experience:createExperience(pool), support:createSupport(pool), onboarding:createOnboarding(pool,engine), moderation:createModeration(pool), emailActions, oauth, verificationRequired, appOrigin, secureCookies });
 server.listen(port, host, () => console.log(`SkillTools API listening on http://${host}:${port}/api/v1`));
 const shutdown = () => {
   server.close(async () => { await emailActions?.idle(); await pool.end(); process.exitCode = 0; });

@@ -1,0 +1,26 @@
+name: Isolated Compose staging smoke
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: skilltools-staging-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate Compose override without starting a service
+        run: bash infrastructure/live/staging-smoke.sh --config-only
+      - name: Start disposable HTTPS stack and exercise save, restart, and runner loss
+        run: bash infrastructure/live/staging-smoke.sh

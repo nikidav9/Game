@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { Problem } from './problems.mjs';
+import { assertGameAllowed } from './moderation.mjs';
 import { tokenHash } from './password.mjs';
 
 export function makePool(connectionString) {
@@ -13,7 +14,7 @@ export function makePool(connectionString) {
 }
 
 export async function migrate(pool) {
-  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql'].map(name =>
+  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql','010_support.sql','011_onboarding.sql','012_moderation.sql','013_learning_review.sql'].map(name =>
     readFile(new URL('../migrations/' + name, import.meta.url), 'utf8')));
   const conn = await pool.connect();
   try {
@@ -322,9 +323,22 @@ export function postgresStore(pool) {
       return rowCount === 1;
     },
     async createWorld(id, profile, state) {
-      const { rows } = await pool.query(`INSERT INTO skilltools_worlds(id,user_id,profile,state)
-        VALUES($1,$2,$3,$4) RETURNING id,state,version,profile`, [randomUUID(), id, profile, state]);
-      return rows[0];
+      const conn=await pool.connect();
+      try {
+        await conn.query('BEGIN');
+        // Shared ordering with the first-run demo import: the prior run is
+        // visible to the transfer's existence check as soon as this lock releases.
+        const owner=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR UPDATE',[id]);
+        if(!owner.rowCount)throw authRequired();
+        await assertGameAllowed(conn,id);
+        const { rows } = await conn.query(`INSERT INTO skilltools_worlds(id,user_id,profile,state)
+          VALUES($1,$2,$3,$4) RETURNING id,state,version,profile`, [randomUUID(), id, profile, state]);
+        await conn.query('COMMIT');
+        return rows[0];
+      } catch(error) {
+        await conn.query('ROLLBACK').catch(()=>{});
+        throw error;
+      } finally {conn.release();}
     },
     async getWorld(userId, worldId) {
       const { rows } = await pool.query('SELECT id,state,version,profile FROM skilltools_worlds WHERE id=$1 AND user_id=$2', [worldId, userId]);
@@ -348,6 +362,9 @@ export function postgresStore(pool) {
       const conn = await pool.connect();
       try {
         await conn.query('BEGIN');
+        const owner=await conn.query('SELECT id FROM skilltools_users WHERE id=$1 FOR KEY SHARE',[userId]);
+        if(!owner.rowCount)throw authRequired();
+        await assertGameAllowed(conn,userId);
         const { rows: [world] } = await conn.query(`SELECT id,state,version,profile FROM skilltools_worlds
           WHERE id=$1 AND user_id=$2 FOR UPDATE`, [worldId, userId]);
         if (!world) throw notFound();

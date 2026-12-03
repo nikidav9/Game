@@ -1,0 +1,10 @@
+# Merge only with infrastructure/live/compose.yaml for an ephemeral smoke.
+services:
+  web:
+    ports: !override
+      - target: 8443
+        published: "0"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --noproxy '*' --cacert /etc/skilltools/tls/fullchain.pem --resolve \"$$LIVE_DOMAIN:8443:127.0.0.1\" \"https://$$LIVE_DOMAIN:8443/api/v1/health\""]
