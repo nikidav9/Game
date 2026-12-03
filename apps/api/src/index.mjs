@@ -27,7 +27,7 @@ if (smtpRequested) {
 }
 const pool = makePool(process.env.DATABASE_URL);
 if (process.env.AUTO_MIGRATE === '1') await migrate(pool);
-else await pool.query('SELECT user_id FROM skilltools_preferences LIMIT 0');
+else await pool.query('SELECT user_id FROM skilltools_pro_workshop_progress LIMIT 0');
 const store = postgresStore(pool);
 const emailActions = send ? createEmailActions({store,origin:appOrigin,send}) : undefined;
 const oauth = useOAuth ? createOAuth({store,providers:oauthProviders,origin:appOrigin}) : undefined;

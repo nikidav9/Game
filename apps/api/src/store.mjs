@@ -13,7 +13,7 @@ export function makePool(connectionString) {
 }
 
 export async function migrate(pool) {
-  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql'].map(name =>
+  const files = await Promise.all(['001_initial.sql','002_session_ids.sql','003_admin_content.sql','004_email_actions.sql','005_oauth.sql','006_experience.sql','007_email_change.sql','008_settings.sql','009_pro_workshops.sql'].map(name =>
     readFile(new URL('../migrations/' + name, import.meta.url), 'utf8')));
   const conn = await pool.connect();
   try {

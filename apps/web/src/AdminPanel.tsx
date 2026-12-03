@@ -1,14 +1,16 @@
 import {useEffect,useId,useMemo,useRef,useState,type ChangeEvent,type FormEvent} from 'react';
 import './AdminPanel.css';
+import GraphEditor from './GraphEditor';
 
 type Api=<T>(path:string,method?:string,body?:unknown)=>Promise<T>;
 type JsonObject=Record<string,unknown>;
 type AdminRecord={id:string;slug:string;title:string;status:string;version:number;revision:number;authoredBy?:string;graph?:JsonObject;updatedAt?:string};
 type Props={role:string;accountId:string;api:Api};
 type View='content'|'analytics'|'audit';
+type EditMode='visual'|'json';
 type Action='submit'|'approve'|'reject'|'publish'|'archive';
 const base='/admin';
-const maxBytes=48_000;
+const maxBytes=14_000;
 const example={entry:'start',nodes:[{id:'start',title:'Начало',body:'Клиент рассказывает о проблеме.',next:['finish']},{id:'finish',title:'Финал',body:'Проверь, как сработало решение.',terminal:true}],skills:[]};
 const statusLabel:Record<string,string>={draft:'Черновик',in_review:'На проверке',review:'На проверке',submitted:'На проверке',approved:'Одобрено',published:'Опубликовано',archived:'Архив',rejected:'На доработке'};
 const roleLabel:Record<string,string>={admin:'Администратор',administrator:'Администратор',content_editor:'Редактор',editor:'Редактор',reviewer:'Рецензент',support:'Поддержка'};
@@ -24,7 +26,7 @@ function parseGraph(source:string):JsonObject{
  let value:unknown;
  try{value=JSON.parse(source)}catch{throw new Error('В графе ошибка формата JSON.')}
  if(!obj(value)||typeof value.entry!=='string'||!Array.isArray(value.nodes)||value.nodes.length===0||!Array.isArray(value.skills))throw new Error('Нужны entry, непустой массив nodes и массив skills.');
- if(new TextEncoder().encode(JSON.stringify(value)).length>maxBytes)throw new Error('Граф больше 48 КБ.');
+ if(new TextEncoder().encode(JSON.stringify(value)).length>maxBytes)throw new Error('Граф больше 14 КБ.');
  return value;
 }
 function asRecord(value:unknown):AdminRecord|null{
@@ -68,6 +70,8 @@ function GraphPreview({graph}:{graph:JsonObject}){
  const [route,setRoute]=useState<string[]>([]);
  useEffect(()=>setRoute([]),[graph]);
  const current=nodes[ids.get(route.at(-1)??origin)??-1];
+ const effects=current&&obj(current.effects)?current.effects:null;
+ const resources={budget:'Бюджет',trust:'Доверие',reputation:'Репутация'};
  const nextItems=current?edges.filter(e=>e.from===current.id&&ids.has(e.to)).map(e=>[e.to,nodes[ids.get(e.to)!]] as const):[];
 
  const depth=new Map<number,number>();
@@ -107,6 +111,7 @@ function GraphPreview({graph}:{graph:JsonObject}){
      <p>Проверка ветки не затрагивает сохранённые миры.</p>
      <h5>{display(current.title??current.id)}</h5>
      {typeof current.body==='string'&&<p>{current.body}</p>}
+     {effects&&<ul aria-label="Изменения ресурсов в узле">{Object.entries(resources).flatMap(([key,title])=>typeof effects[key]==='number'&&effects[key]!==0?[<li key={key}>{title}: {Number(effects[key])>0?'+':''}{String(effects[key])}{key==='budget'?' ₽':''}</li>]:[])}</ul>}
      {current.terminal===true?<p>Финальный узел.</p>:nextItems.length===0?<p>Нет доступного перехода.</p>:
        <div className="actions">{nextItems.map(([id,n])=><button type="button" className="secondary-button" key={id}
          disabled={route.length>=80} onClick={()=>setRoute(previous=>[...previous,id])}>Перейти: {display(n.title??id)}</button>)}</div>}
@@ -132,6 +137,7 @@ export default function AdminPanel({role,accountId,api}:Props){
  const [view,setView]=useState<View>(canContent?'content':'analytics');const [items,setItems]=useState<AdminRecord[]>([]);
  const [selected,setSelected]=useState<AdminRecord|null>(null);
  const [editor,setEditor]=useState(initial);const [creating,setCreating]=useState(false);
+ const [editMode,setEditMode]=useState<EditMode>('visual');
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[note,setNote]=useState('');
  const [issues,setIssues]=useState<string[]>([]);
  const [data,setData]=useState<unknown>(null),[confirm,setConfirm]=useState<Action|null>(null);
@@ -158,7 +164,7 @@ export default function AdminPanel({role,accountId,api}:Props){
  }
  async function refresh(){setItems(asList(await api<unknown>(base+'/content')))}
  function fill(selectedRow:AdminRecord){
-  setSelected(selectedRow);setCreating(false);setConfirm(null);
+  setSelected(selectedRow);setCreating(false);setConfirm(null);setEditMode('visual');
   setEditor({slug:selectedRow.slug,title:selectedRow.title,source:selectedRow.graph?JSON.stringify(selectedRow.graph,null,2):''});
  }
  function choose(id:string){void act(async()=>{
@@ -192,9 +198,9 @@ export default function AdminPanel({role,accountId,api}:Props){
   input.value='';
   if(!file)return;
   await act(async()=>{
-   if(file.size>256_000)throw new Error('Файл слишком большой. Граф должен занимать не больше 48 КБ.');
+   if(file.size>256_000)throw new Error('Файл слишком большой. Граф должен занимать не больше 14 КБ.');
    const content=await file.text();parseGraph(content);
-   setEditor(draft=>({...draft,source:content}));setNote('Граф загружен в редактор. Сохрани, чтобы создать новую версию.');
+   setEditor(draft=>({...draft,source:content}));setEditMode('visual');setConfirm(null);setNote('Граф загружен в редактор. Сохрани, чтобы создать новую версию.');
   });
  }
  function exportJson(){
@@ -223,7 +229,7 @@ export default function AdminPanel({role,accountId,api}:Props){
   {view==='content'?<div className="st-admin-workspace">
    <section aria-label="Сценарии" className="st-admin-list">
     <h3>Версии сценариев</h3><button type="button" className="secondary-button" disabled={pending} onClick={()=>void act(refresh)}>Обновить список</button>
-    {canEdit&&<button type="button" className="secondary-button" disabled={pending} onClick={()=>{setCreating(true);setSelected(null);setEditor(initial());setConfirm(null);setError('');setNote('')}}>Новый черновик</button>}
+    {canEdit&&<button type="button" className="secondary-button" disabled={pending} onClick={()=>{setCreating(true);setSelected(null);setEditor(initial());setEditMode('visual');setConfirm(null);setError('');setNote('')}}>Новый черновик</button>}
     {!items.length&&<p>Нет сценариев для просмотра.</p>}
     <ul>{items.map(row=><li key={row.id}><button type="button" disabled={pending} aria-current={selected?.id===row.id?'true':undefined} onClick={()=>choose(row.id)}><b>{row.title}</b><small>{row.slug} · {statusLabel[row.status]??row.status} · редакция {row.revision}</small></button></li>)}</ul>
    </section>
@@ -233,7 +239,14 @@ export default function AdminPanel({role,accountId,api}:Props){
     <form onSubmit={save}>
      <label>Идентификатор <input name="slug" value={editor.slug} readOnly={!creating||pending} maxLength={64} pattern={'[a-z0-9][a-z0-9\\-]{1,63}'} placeholder="coffee-intro" required onChange={event=>setEditor({...editor,slug:event.target.value})}/></label>
      <label>Название <input name="title" value={editor.title} readOnly={!editable||pending} maxLength={160} required onChange={event=>setEditor({...editor,title:event.target.value})}/></label>
-     <label>Сюжетный граф в JSON <textarea name="graph" rows={10} value={editor.source} readOnly={!editable||pending} spellCheck={false} onChange={event=>{setEditor({...editor,source:event.target.value});setConfirm(null)}}/></label>
+     {editable&&<div className="st-admin-tabs" role="group" aria-label="Режим редактора графа">
+      <button type="button" className="secondary-button" disabled={pending} aria-pressed={editMode==='visual'} onClick={()=>setEditMode('visual')}>Визуальный редактор</button>
+      <button type="button" className="secondary-button" disabled={pending} aria-pressed={editMode==='json'} onClick={()=>setEditMode('json')}>Исходный JSON</button>
+     </div>}
+     {editable&&editMode==='visual'?graphPreview?
+      <GraphEditor key={selected?selected.id+':'+selected.version:'new'} value={graphPreview} disabled={pending} onChange={graph=>{setEditor(previous=>({...previous,source:JSON.stringify(graph,null,2)}));setConfirm(null);setIssues([]);setNote('')}}/>:
+      <p className="st-admin-error" role="alert">Граф не читается. Исправь его в режиме «Исходный JSON» или импортируй рабочий файл.</p>:
+      <label>Сюжетный граф в JSON <textarea name="graph" rows={10} value={editor.source} readOnly={!editable||pending} spellCheck={false} onChange={event=>{setEditor({...editor,source:event.target.value});setConfirm(null);setIssues([]);setNote('')}}/></label>}
      <div className="st-admin-tabs">
       {editable&&<><label className="st-admin-import">Импорт JSON <input type="file" accept=".json,application/json" onChange={importJson} disabled={pending}/></label><button type="submit" className="gold-button" disabled={pending||!graphPreview}>Сохранить черновик</button></>}
       {graphPreview&&<><button type="button" className="secondary-button" disabled={pending} onClick={verify}>Проверить граф</button><button type="button" className="secondary-button" disabled={pending} onClick={exportJson}>Экспорт JSON</button></>}

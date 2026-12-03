@@ -93,3 +93,46 @@ test('private practice grade and idempotence; consensual revocable public summar
   assert.ok((await req('GET','/virtual-jobs/cafe')).data.educational);
 
 });
+
+test('free Pro deliberately activated per account and opens only credited workshop stages', {skip:!url},async t=>{
+  const {pool,req,createUser}=await session(t);
+  const owner=await createUser(), foreign=await createUser();
+  await req('POST','/me/entitlements/pro-preview',undefined,'',401);
+  await req('GET','/learning/pro/tasks',undefined,owner.cookie,403);
+  const plans=(await req('GET','/plans')).data;
+  assert.equal(plans.billingEnabled,false);
+  assert.equal(plans.proPreviewAvailable,true);
+  await req('POST','/me/entitlements/pro-preview',{userId:foreign.data.id,resource:'administrator'},owner.cookie,400);
+  const first=(await req('POST','/me/entitlements/pro-preview',undefined,owner.cookie)).data;
+  const second=(await req('POST','/me/entitlements/pro-preview',{},owner.cookie)).data;
+  assert.deepEqual(first,second);
+  assert.deepEqual(first,{plan:'pro-preview',billingEnabled:false,entitlements:[{resource:'pro-preview',expiresAt:null}]});
+  const rows=await pool.query('SELECT count(*)::int AS n FROM skilltools_entitlements WHERE user_id=$1',[owner.data.id]);
+  assert.equal(rows.rows[0].n,1);
+  assert.equal((await req('GET','/me/entitlements',undefined,foreign.cookie)).data.plan,'free');
+  await req('GET','/learning/pro/tasks',undefined,foreign.cookie,403);
+  await req('GET','/billing/status',undefined,owner.cookie,404);
+  const groups=(await req('GET','/learning/pro/tasks',undefined,owner.cookie)).data;
+  assert.equal(groups.workshops.length,3); assert.equal(groups.tasks.length,3);
+  assert.ok(!JSON.stringify(groups).includes('pro-net-channel'));
+  const early={taskId:'pro-net-channel',answer:6400,idempotencyKey:randomUUID()};
+  await req('POST','/learning/pro/attempts',early,owner.cookie,409);
+  await req('POST','/learning/pro/attempts',early,foreign.cookie,403);
+  const {proWorkshops}=await import('../../../content/pro-workshops.mjs');
+  const {solutions}=await import('../../../packages/pro-workshops/solutions.mjs');
+  for(const w of proWorkshops){
+    for(const id of w.taskIds){
+      const body={taskId:id,answer:solutions[id].expected,idempotencyKey:randomUUID()};
+      const scored=(await req('POST','/learning/pro/attempts',body,owner.cookie,201)).data;
+      assert.equal(scored.completed,true,id);assert.equal(scored.newlyCompleted,true,id);
+      const replay=(await req('POST','/learning/pro/attempts',body,owner.cookie,201)).data;
+      assert.deepEqual(replay,scored);
+      const rehearse=(await req('POST','/learning/pro/attempts',{...body,idempotencyKey:randomUUID()},owner.cookie,201)).data;
+      assert.equal(rehearse.newlyCompleted,false);
+      assert.equal(scored.workshopCompleted,id===w.taskIds.at(-1));
+    }
+  }
+  const relog=(await req('POST','/auth/login',{email:owner.data.email,password:pass})).cookie;
+  const persisted=(await req('GET','/learning/pro/tasks',undefined,relog)).data;
+  assert.equal(persisted.completed.length,12);assert.equal(persisted.tasks.length,12);
+});

@@ -318,8 +318,9 @@ export function createApi({ store, engine, gradeTech, admin, checkpoints, emailA
         }
         return json(res,204);
       }
-      if (experience && (/^\/(?:learning|portfolio)(?:\/|$)/.test(relativePath) || ['/me/entitlements','/me/settings','/me/skills','/me/progress','/me/achievements'].includes(relativePath))) {
-        const answer=await experience.authRoute({user,method,path:relativePath,body:method==='POST'||method==='PATCH'?await body(req):{}});
+      if (experience && (/^\/(?:learning|portfolio)(?:\/|$)/.test(relativePath) || ['/me/entitlements','/me/entitlements/pro-preview','/me/settings','/me/skills','/me/progress','/me/achievements'].includes(relativePath))) {
+        const noBody=relativePath==='/me/entitlements/pro-preview'&&!(Number(req.headers['content-length']??0)>0)&&!req.headers['transfer-encoding'];
+        const answer=await experience.authRoute({user,method,path:relativePath,body:(method==='POST'||method==='PATCH')&&!noBody?await body(req):{}});
         if (!answer) throw notFound();
         return json(res,answer.status,answer.data);
       }

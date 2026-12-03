@@ -24,7 +24,10 @@
 | GET | /categories, /professions, /virtual-jobs, /campaigns/published | общедоступный учебный каталог |
 | GET | /learning/tasks, /learning/glossary | общедоступные материалы |
 | GET/POST | /learning/progress, /learning/attempts | собственные результаты или попытка |
-| GET | /plans | тарифы; биллинг выключен |
+| GET | /plans | открытый каталог доступов, оплата отключена |
+| POST | /me/entitlements/pro-preview | сессия; бесплатная идемпотентная активация, пустое тело |
+| GET | /learning/pro/tasks | сессия и активированный Pro; только доступные этапы |
+| POST | /learning/pro/attempts | taskId, answer и idempotencyKey |
 | GET/POST | /portfolio | список ссылок или явная публикация выбранных миров |
 | GET | /portfolio/public/:slug | обезличенная сводка по непросматриваемой из каталога ссылке |
 | DELETE | /portfolio/:id | отзыв своей ссылки |

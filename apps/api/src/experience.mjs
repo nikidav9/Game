@@ -1,6 +1,8 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {Problem} from './problems.mjs';
 import {practiceTasks} from '../../../content/practice-bank.mjs';
+import {proWorkshops,proWorkshopTasks} from '../../../content/pro-workshops.mjs';
+import {evaluateProWorkshop} from '../../../packages/pro-workshops/index.mjs';
 import {professions,jobs} from '../../../content/catalog.mjs';
 import {glossary} from '../../../content/marketing.mjs';
 import {applyEvidence,evaluatePractice,readySkills,recommendedPractice} from '../../../packages/learning/index.mjs';
@@ -12,13 +14,17 @@ const SLUG=/^[A-Za-z0-9_-]{32}$/;
 const publishedCatalog='/campaigns/published';
 const proPlans=Object.freeze([
   {id:'free',name:'Бесплатно',available:true,features:['Стартовые профессии','Все девять стандартных кампаний','Редактор кода и сохранение','Справочник и практика']},
-  {id:'pro',name:'Pro',available:false,features:['Расширенные кампании','Сложные симуляции','Дополнительные профессиональные инструменты']},
+  {id:'pro',name:'Pro: бесплатный доступ',available:true,features:['Три дополнительные мастерские','12 продвинутых этапов','Проверка решений и сохранение прогресса']},
 ]);
 const trackNames=Object.freeze({marketing:'Кофейня «Зерно»',python:'Python',javascript:'JavaScript',sql:'Аналитика SQL',agency:'Рекламное агентство','online-school':'Онлайн-школа',store:'Интернет-магазин','mobile-app':'Мобильное приложение',b2b:'B2B',authored:'Авторский сценарий'});
 const found=(x)=>({status:200,data:x});
 const invalid=(text)=>new Problem(400,'EXPERIENCE_INPUT',text);
 const missing=()=>new Problem(404,'EXPERIENCE_NOT_FOUND','Запись не найдена.');
 const taskById=new Map(practiceTasks.map(t=>[t.id,t]));
+const paidTaskById=new Map(proWorkshopTasks.map(t=>[t.id,t]));
+const workshopById=new Map(proWorkshops.map(w=>[w.id,w]));
+const activeProSql="SELECT resource FROM skilltools_entitlements WHERE user_id=$1 AND resource='pro-preview' AND (expires_at IS NULL OR expires_at>now())";
+const proRequired=()=>new Problem(403,'PRO_REQUIRED','Активируй бесплатный доступ Pro в своём аккаунте. Базовые кампании доступны без активации.');
 const own=(o,k)=>Object.hasOwn(o,k);
 const plain=(o)=>o&&typeof o==='object'&&!Array.isArray(o);
 const canonical=(x)=>Array.isArray(x)?x.map(canonical):plain(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
@@ -70,7 +76,7 @@ export function createExperience(pool){
         WHERE status='published' ORDER BY published_at DESC,id LIMIT 60`);
       return found(rows);
     }
-    if(path==='/plans')return found({billingEnabled:false,plans:proPlans});
+    if(path==='/plans')return found({billingEnabled:false,proPreviewAvailable:true,plans:proPlans});
     if(path==='/categories')return found([...new Set(professions.map(p=>p.category))].map(title=>({title})));
     if(path==='/professions')return found(professions);
     if(path==='/virtual-jobs')return found(jobs);
@@ -132,7 +138,58 @@ export function createExperience(pool){
       return result;
     });
   }
+  async function proProgress(userId){
+    const active=await pool.query(activeProSql,[userId]);
+    if(!active.rowCount)throw proRequired();
+    const {rows}=await pool.query('SELECT task_id AS "taskId" FROM skilltools_pro_workshop_progress WHERE user_id=$1',[userId]);
+    const completed=new Set(rows.map(r=>r.taskId));
+    // Deliver a step only when its prerequisites are confirmed; future prompts
+    // and all solutions remain out of the free bundles and responses.
+    const available=proWorkshops.flatMap(w=>{
+      const next=w.taskIds.find(id=>!completed.has(id));
+      return [...w.taskIds.filter(id=>completed.has(id)),...(next?[next]:[])];
+    });
+    return {workshops:proWorkshops.map(w=>({id:w.id,title:w.title,track:w.track,brief:w.brief,tools:w.tools,steps:w.taskIds.length})),
+      tasks:available.map(id=>paidTaskById.get(id)).filter(Boolean),completed:[...completed]};
+  }
+  async function proAttempt(userId,body){
+    if(!plain(body)||typeof body.taskId!=='string'||!KEY.test(body.idempotencyKey??'')||!own(body,'answer'))throw invalid('Укажи этап, ответ и ключ попытки.');
+    const task=paidTaskById.get(body.taskId);
+    if(!task)throw missing();
+    const workshop=workshopById.get(task.workshopId);
+    const index=workshop.taskIds.indexOf(task.id);
+    let packed;
+    try{packed=JSON.stringify(canonical(body.answer))}catch{throw invalid('Ответ имеет неверный формат.')}
+    if(!packed||Buffer.byteLength(packed)>6000)throw invalid('Ответ слишком большой.');
+    const inputHash=createHash('sha256').update('pro:').update(task.id).update('\0').update(packed).digest('hex');
+    return transaction(pool,async c=>{
+      await lock(c,userId,'learning');
+      if(!(await c.query(activeProSql,[userId])).rowCount)throw proRequired();
+      const {rows:[prior]}=await c.query('SELECT input_hash,result FROM skilltools_learning_attempts WHERE user_id=$1 AND idempotency_key=$2',[userId,body.idempotencyKey]);
+      if(prior){
+        if(prior.input_hash!==inputHash)throw new Problem(409,'KEY_REUSED','Ключ уже использован для другой попытки.');
+        return prior.result;
+      }
+      const {rows}=await c.query('SELECT task_id FROM skilltools_pro_workshop_progress WHERE user_id=$1 AND workshop_id=$2',[userId,workshop.id]);
+      const done=new Set(rows.map(r=>r.task_id));
+      if(!workshop.taskIds.slice(0,index).every(id=>done.has(id)))throw new Problem(409,'WORKSHOP_STEP_LOCKED','Сначала заверши предыдущий этап мастерской.');
+      const grade=evaluateProWorkshop(task.id,body.answer);
+      if(!grade?.valid)throw invalid('Проверь формат ответа.');
+      let newlyCompleted=false;
+      if(grade.passed){
+        const inserted=await c.query('INSERT INTO skilltools_pro_workshop_progress(user_id,workshop_id,task_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[userId,workshop.id,task.id]);
+        newlyCompleted=inserted.rowCount===1;
+        done.add(task.id);
+      }
+      const result={grade,completed:done.has(task.id),newlyCompleted,workshopCompleted:workshop.taskIds.every(id=>done.has(id))};
+      await c.query('INSERT INTO skilltools_learning_attempts(user_id,idempotency_key,input_hash,task_id,result) VALUES($1,$2,$3,$4,$5)',[userId,body.idempotencyKey,inputHash,task.id,result]);
+      await c.query('INSERT INTO skilltools_activity_days(user_id,active_on) VALUES($1,(now() AT TIME ZONE \'UTC\')::date) ON CONFLICT DO NOTHING',[userId]);
+      return result;
+    });
+  }
   async function authRoute({user,method,path,body}){
+    if(path==='/learning/pro/tasks'&&method==='GET')return found(await proProgress(user.id));
+    if(path==='/learning/pro/attempts'&&method==='POST')return {status:201,data:await proAttempt(user.id,body)};
     if((path==='/learning/progress'||path==='/me/skills')&&method==='GET')return found(await progress(user.id));
     if((path==='/me/progress'||path==='/me/achievements')&&method==='GET'){
       const {rows:[summary]}=await pool.query(`
@@ -161,9 +218,17 @@ export function createExperience(pool){
       return found(row);
     }
     if(path==='/learning/attempts'&&method==='POST')return {status:201,data:await attempt(user.id,body)};
+    if(path==='/me/entitlements/pro-preview'&&method==='POST'){
+      if(!plain(body)||Object.keys(body).length)throw invalid('Для бесплатного доступа не нужны платёжные данные и параметры.');
+      await pool.query(`INSERT INTO skilltools_entitlements(user_id,resource,expires_at) VALUES($1,'pro-preview',NULL)
+        ON CONFLICT(user_id,resource) DO UPDATE SET expires_at=NULL
+        WHERE skilltools_entitlements.expires_at IS NOT NULL AND skilltools_entitlements.expires_at<=now()`,[user.id]);
+      const {rows}=await pool.query('SELECT resource,expires_at AS "expiresAt" FROM skilltools_entitlements WHERE user_id=$1 AND (expires_at IS NULL OR expires_at>now())',[user.id]);
+      return found({plan:'pro-preview',billingEnabled:false,entitlements:rows});
+    }
     if(path==='/me/entitlements'&&method==='GET'){
       const {rows}=await pool.query('SELECT resource,expires_at AS "expiresAt" FROM skilltools_entitlements WHERE user_id=$1 AND (expires_at IS NULL OR expires_at>now())',[user.id]);
-      return found({plan:'free',billingEnabled:false,entitlements:rows});
+      return found({plan:rows.some(r=>r.resource==='pro-preview')?'pro-preview':'free',billingEnabled:false,entitlements:rows});
     }
     if(path==='/portfolio'&&method==='GET'){
       const {rows}=await pool.query('SELECT id,slug,created_at AS "createdAt" FROM skilltools_public_portfolios WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10',[user.id]);
@@ -225,7 +290,8 @@ export function createExperience(pool){
   async function exported(userId){
     const {rows:links}=await pool.query('SELECT id,slug,data,created_at AS "createdAt" FROM skilltools_public_portfolios WHERE user_id=$1 ORDER BY created_at',[userId]);
     const {rows:[preferences]}=await pool.query('SELECT motion,sound FROM skilltools_preferences WHERE user_id=$1',[userId]);
-    return {learning:await progress(userId),portfolioLinks:links,preferences:preferences??{motion:null,sound:false}};
+    const {rows:workshopProgress}=await pool.query('SELECT workshop_id AS "workshopId",task_id AS "taskId",completed_at AS "completedAt" FROM skilltools_pro_workshop_progress WHERE user_id=$1 ORDER BY completed_at',[userId]);
+    return {learning:await progress(userId),portfolioLinks:links,preferences:preferences??{motion:null,sound:false},workshopProgress};
   }
   return {publicRoute,authRoute,startAuthored,prepareAuthoredEvaluation,activity,exported,sanitize:normalizeAuthoredPayload};
 }

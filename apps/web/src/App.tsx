@@ -8,6 +8,7 @@ import type { Grade, TechDecision, TechState, TrackId, TrackDefinition } from '.
 import type { AuthoredCampaign, AuthoredState } from './AuthoredWorld';
 import CampaignCheckpoints from './CampaignCheckpoints';
 import OfflineTurns, {queueOfflineTurn} from './OfflineTurns';
+import OfflinePractice from './OfflinePractice';
 
 const guidedTracks:Record<TrackId,TrackDefinition>={...techTracks,...marketingWorlds};
 const advancedJobs=new Set(['mobile-app','b2b']);
@@ -25,6 +26,7 @@ const PracticePanel = lazy(()=>import('./PracticePanel'));
 const PublishedPortfolio = lazy(()=>import('./PublishedPortfolio'));
 const PublicPortfolio = lazy(()=>import('./PublishedPortfolio').then(m=>({default:m.PublicPortfolio})));
 const PlanPanel = lazy(()=>import('./PlanPanel'));
+const ProWorkshops = lazy(()=>import('./ProWorkshops'));
 const staffRoles=['content_editor','reviewer','support','administrator'] as const;
 type StaffRole=(typeof staffRoles)[number];
 const isStaff=(role:unknown):role is StaffRole=>staffRoles.some(r=>role===r);
@@ -133,6 +135,7 @@ function CampaignHistory({world}:{world:CafeWorld}) {
 }
 export default function App() {
   const [user,setUser]=useState<Account|null>(null);
+  const [online,setOnline]=useState(()=>navigator.onLine);
   const activeAccount=useRef<string|undefined>(undefined);
   activeAccount.current=user?.id;
   const [staff,setStaff]=useState<{accountId:string;role:StaffRole}|null>(null);
@@ -193,6 +196,7 @@ export default function App() {
   const live=useRef<HTMLDivElement>(null);
 
   async function loadSession() {
+    if(!navigator.onLine){setPending(false);return;}
     setPending(true);
     try {
       const current=getUser(await api<Account|{user:Account}>('/me'));
@@ -205,7 +209,16 @@ export default function App() {
       if(!isRejected(e)) setFailure(errorText(e));
     } finally {setPending(false);}
   }
-  useEffect(()=>{void loadSession();},[]);
+  useEffect(()=>{
+    let restoreOnReconnect=!navigator.onLine;
+    void loadSession();
+    const update=()=>{
+      setOnline(navigator.onLine);
+      if(restoreOnReconnect&&navigator.onLine){restoreOnReconnect=false;void loadSession();}
+    };
+    window.addEventListener('online',update);window.addEventListener('offline',update);
+    return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};
+  },[]);
   useEffect(()=>{
     const preference=window.matchMedia('(prefers-reduced-motion: reduce)');
     const update=(event:MediaQueryListEvent)=>setReduceMotion(event.matches);
@@ -357,7 +370,7 @@ export default function App() {
       const data=getUser(await api<Account|{user:Account}>('/me'));
       const list=canPlay(data)?getWorlds(await api<World[]|{worlds:World[]}>('/worlds')):[];
       setUser(data); setWorlds(list);setWorldId(list[0]?.id); setModal(emailMode==='change-email'&&emailToken?'email':null);
-      setScreen(!canPlay(data)?'profile':selectedAuthored?'community':list.length?'world':'professions');
+      setScreen(!canPlay(data)?'profile':screen==='pro'?'pro':selectedAuthored?'community':list.length?'world':'professions');
     } catch(e) {setFailure(errorText(e));} finally {actionBusy.current=false;setPosting(false);}
   }
   function handleSignedOut(){
@@ -556,7 +569,7 @@ export default function App() {
                 </div>
               </>}
             </section>
-            {!user&&<Suspense fallback={null}><CafeDemo/></Suspense>}
+            {!user&&<>{online&&<Suspense fallback={null}><CafeDemo/></Suspense>}<OfflinePractice/></>}
             {latest && <section className="panel results"><div className="panel-heading"><h2>Итоги недели {latest.week}</h2></div><p>{latest.feedback}</p>{latest.visualChanges && <p>{latest.visualChanges}</p>}{latest.competitiveEvent && <p>{latest.competitiveEvent}</p>}{latest.branch in branchHints && <p>{branchHints[latest.branch as keyof typeof branchHints]}</p>}<MetricGrid report={latest} simple/><button className="secondary-button" onClick={()=>open('finances')}>Полный финансовый отчёт</button></section>}
             {state?.forecast && <section className="panel"><h2>Прогноз на 12 недель</h2><p>Ожидаемая прибыль: <strong>{money(state.forecast.totalProfit)}</strong>. Убыточных недель: <strong>{state.forecast.badWeeks}</strong>. Риск: <strong>{({high:'высокий',medium:'средний',low:'низкий'} as Record<string,string>)[state.forecast.risk]}</strong>.</p><details><summary>План по неделям</summary><div className="table-scroll"><table><thead><tr><th>Неделя</th><th>Визиты</th><th>Реклама</th><th>Прибыль</th></tr></thead><tbody>{state.forecast.weeks.map(w=><tr key={w.week}><th scope="row">{w.week}</th><td>{number(w.visits)}</td><td>{money(w.marketing)}</td><td>{money(w.profit)}</td></tr>)}</tbody></table></div></details></section>}
             {world && <section className="panel"><div className="panel-heading"><div><p className="eyebrow">ТЕКУЩАЯ ГЛАВА</p><h2>{lesson.title}</h2></div></div><p>{worldClosed ? state?.status==='won' ? 'Кампания завершена успешно.' : 'Кампания завершена. Итоги доступны в проектах.' : lesson.owner}</p>{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Открыть рекламный кабинет</button>}</section>}
@@ -605,7 +618,7 @@ export default function App() {
           {screen==='tasks' && !techWorld && !authoredWorld && <section className="panel"><h1>Рабочие задачи</h1>{world ? <><h2>{lesson.title}</h2><p>{lesson.owner}</p><button className="secondary-button" onClick={()=>open('mentor')}>Изучить материал</button>{' '}{!worldClosed && <button className="gold-button" onClick={()=>open('ads')}>Принять решение</button>}</> : <><p>Задачи открываются после выбора учебной вакансии.</p>{playButton}</>}</section>}
           {screen==='library' && <section className="panel"><h1>Библиотека знаний</h1><p>Короткие материалы по профессиям. Их можно открыть в любой момент.</p><h2>Маркетинг</h2>{lessons.map(l=><details key={l.title}><summary>{l.title} · {l.note}</summary><p>{l.lesson}</p><p><strong>Пример:</strong> {l.example}</p></details>)}<h2>Словарь метрик</h2>{glossary.map(item=><details key={item.term}><summary>{item.term} · {item.name}</summary><p><strong>{item.formula}</strong></p><p>{item.meaning}</p></details>)}{Object.entries(guidedTracks).map(([id,t])=><div key={id}><h2>{t.title}</h2>{t.chapters.map(c=><details key={c.id}><summary>{c.title}</summary><p>{c.lesson}</p><p><strong>Навыки:</strong> {c.skills.join(', ')}</p></details>)}</div>)}</section>}
           {screen==='skills' && !techWorld && !authoredWorld && <section className="panel"><h1>Навыки</h1><p>{state?.week ? 'По отмеченным темам ты уже применял знания на практике.' : 'Примени знания в игре, чтобы здесь появились изученные темы.'}</p><ol className="chapter-list">{lessons.map((l,i)=><li className="chapter-row" key={l.title}><span>{state?.history?.some(h=>h.chapter===i+1)?'✓':'◇'}</span><b>{l.note}</b><button className="secondary-button" onClick={()=>{open('mentor');setLessonIndex(i);}}>Материал</button></li>)}</ol></section>}
-          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user}/></Suspense>}
+          {screen==='skills'&&<Suspense fallback={null}><LearningEvidence worlds={worlds}/><PracticePanel key={user?.id??'guest'} api={api} signedIn={!!user}/><ProWorkshops key={'pro:'+(user?.id??'guest')} api={api} signedIn={!!user} onPlans={()=>go('pro')}/></Suspense>}
           {world&&user&&(screen==='tasks'||screen==='projects')&&<CampaignCheckpoints<World> key={world.id} worldId={world.id} api={api} onRestored={next=>acceptRestored(next,user.id)}/>}
           {user&&canPlay(user)&&(screen==='world'||screen==='tasks'||screen==='projects')&&<OfflineTurns<World> key={user.id} owner={user.id} api={api} onSynced={next=>acceptSynced(next,user.id)}/>}
           {screen==='projects' && <Suspense fallback={null}><PortfolioExport worlds={worlds}/>{user&&<PublishedPortfolio key={user.id} api={api} worlds={worlds}/>}</Suspense>}
@@ -613,8 +626,8 @@ export default function App() {
           {screen==='achievements' && !techWorld && !authoredWorld && <section className="panel"><h1>Достижения</h1><dl className="status-grid"><div><dt>☕ Первая неделя</dt><dd>{state?.week?'Открыто':'Заверши первую неделю'}</dd></div><div><dt>✦ Кофейня растёт</dt><dd>{(state?.stage??0)>1?'Открыто':'Достигни второй стадии кофейни'}</dd></div><div><dt>♛ Дело пошло</dt><dd>{state?.status==='won'?'Открыто':'Успешно заверши кампанию'}</dd></div></dl></section>}
           {screen==='profile' && <section className="panel"><h1>Профиль</h1>{user ? <><p>{user.email}</p>{(emailActions||user.verificationRequired)&&<p>{user.emailVerified?'Адрес подтверждён.':user.verificationRequired?'Подтверди почту, чтобы играть. Письмо отправляется при регистрации.':'Адрес ещё не подтверждён.'} {!user.emailVerified&&emailActions&&<button className="secondary-button" onClick={()=>openEmail('resend')}>Повторить письмо</button>}</p>}{emailActions&&<p><button className="secondary-button" onClick={()=>openEmail('change-request','')}>Сменить адрес почты</button></p>}<p>Герой: <strong>{avatarName}</strong></p><p>Активных миров: {worlds.filter(w=>w.state.status==='active').length}</p><button className="secondary-button" onClick={()=>void logout()} disabled={posting}>Выйти</button></> : <button className="gold-button" onClick={()=>authMode('login')}>Войти</button>}</section>}
           {screen==='profile'&&user&&<Suspense fallback={null}><AccountSecurity key={user.id} api={api} onSignedOut={handleSignedOut}/></Suspense>}
-          {screen==='pro' && <section className="panel"><p className="eyebrow">ДЕМОНСТРАЦИЯ · БЕЗ ОПЛАТЫ</p><h1>SkillTools Pro</h1><p>Базовый мир и основные знания бесплатны. Дополнительные кампании и комплексные проекты пока запланированы. Оплата не подключена.</p><button className="gold-button" onClick={()=>go('professions')}>Открыть доступные кампании</button></section>}
-          {screen==='pro'&&<Suspense fallback={null}><PlanPanel api={api} signedIn={!!user}/></Suspense>}
+          {screen==='pro' && <section className="panel"><p className="eyebrow">ПРОФЕССИОНАЛЬНЫЕ МАСТЕРСКИЕ</p><h1>SkillTools Pro</h1><p>Мастерские открываются бесплатно. Начальные кампании работают так же, как раньше.</p><button className="gold-button" onClick={()=>go('professions')}>Открыть доступные кампании</button></section>}
+          {screen==='pro'&&<Suspense fallback={null}><PlanPanel key={user?.id??'guest'} api={api} signedIn={!!user} onSignIn={()=>authMode('login')} onPractice={()=>go('skills')}/></Suspense>}
           {screen==='settings' && <section className="panel"><h1>Настройки</h1><div className="settings-options"><label className="form-field">Игровые анимации<select value={motionChoice===null?'system':motionChoice?'on':'off'} disabled={settingsPending} onChange={e=>void saveSettings({motion:e.target.value==='system'?null:e.target.value==='on',sound})}><option value="system">По настройкам устройства</option><option value="on">Включены</option><option value="off">Выключены</option></select></label><label><input type="checkbox" checked={sound} disabled={settingsPending} onChange={e=>void saveSettings({motion:motionChoice,sound:e.target.checked})}/> Звук подтверждённого хода</label></div><p>{user?'Настройки сохраняются в аккаунте.':'Без входа настройки действуют до конца сеанса.'} Системная настройка уменьшенного движения также учитывается.</p><button className="secondary-button" onClick={()=>void fullscreen()}>Переключить полноэкранный режим</button></section>}
           {screen==='settings'&&user&&staff?.accountId===user.id&&<Suspense fallback={<p aria-busy="true">Загружаем инструменты редактора…</p>}><AdminPanel role={staff.role} accountId={user.id} api={api}/></Suspense>}
         </>}
@@ -624,7 +637,7 @@ export default function App() {
         <section className="panel mentor-panel"><span aria-hidden="true"><CatPortrait/></span><div><b>Кот-наставник</b><p>{coach}</p></div></section>
         {authoredWorld?<section className="panel"><h2>Состояние мира</h2><p>{authoredWorld.state.title}</p><p>{periodOf(authoredWorld)} · Редакция {authoredWorld.state.revision}</p><button className="secondary-button" onClick={()=>go('tasks')}>Рабочая задача</button></section>:techWorld?<section className="panel"><h2>Состояние мира</h2><p>{guidedTracks[techWorld.state.trackId].company}</p><p>{techWorld.state.status==='active' ? 'Работа продолжается' : 'Кампания завершена'}</p><button className="secondary-button" onClick={()=>go('tasks')}>Рабочие задачи</button></section>:<section className="panel"><h2>Состояние мира</h2><dl className="status-grid"><div><dt>Доверие владельца</dt><dd>{state?.trust ?? 70}/100</dd></div><div><dt>Бюджет рекламы</dt><dd>{money(state?.budget??50000)}</dd></div><div><dt>Гостей в день</dt><dd>{number(state?.visitors??12)}</dd></div><div><dt>Прибыль за неделю</dt><dd>{money(state?.profit)}</dd></div>{state && <><div><dt>Касса</dt><dd>{money(state.cash)}</dd></div><div><dt>Репутация</dt><dd>{state.reputation??0}/100</dd></div></>}<div><dt>Прогресс</dt><dd>{chapter}/6</dd></div></dl></section>}
         <section className="panel"><h2>Твои достижения</h2><div className="award-icons" aria-label="Значки достижений"><span data-unlocked={!!state?.week||!!techWorld?.state.period||!!authoredWorld?.state.period} title="Первая неделя">☕</span><span data-unlocked={(state?.stage??0)>1||(techWorld?.state.period??0)>1} title="Кофейня растёт">✦</span><span data-unlocked={state?.status==='won'||techWorld?.state.status==='complete'||authoredWorld?.state.status==='complete'} title="Дело пошло">♛</span></div></section>
-        <section className="panel pro-panel"><h2>♛ SkillTools Pro</h2><p>Дополнительные миры и сложные задания.</p><button className="gold-button" onClick={()=>go('pro')}>Узнать больше</button></section>
+        <section className="panel pro-panel"><h2>♛ SkillTools Pro</h2><p>Бесплатная активация продвинутых мастерских.</p><button className="gold-button" onClick={()=>go('pro')}>Узнать больше</button></section>
       </aside>
     </div>
     <nav className="mobile-nav" aria-label="Мобильная навигация">{([['world','⌂ Мир'],['professions','✦ Карта'],['tasks','⚔ Задачи'],['library','▤ Знания'],['profile','♙ Профиль'],['settings','⚙']] as [Screen,string][]).map(([id,label])=><button key={id} onClick={()=>go(id)} aria-current={screen===id?'page':undefined} aria-label={id==='settings'?'Настройки':undefined}>{label}</button>)}</nav>

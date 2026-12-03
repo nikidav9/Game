@@ -1,0 +1,117 @@
+name: skilltools-live
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: skilltools
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set a separate DB administrative password}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set an application DB password}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-skilltools.sh:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d skilltools"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  runner:
+    build:
+      context: ../..
+      dockerfile: infrastructure/runner.Dockerfile
+    restart: unless-stopped
+    environment:
+      RUNNER_HOST: 0.0.0.0
+      RUNNER_PORT: 3100
+    networks: [grading]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    build:
+      context: ../..
+      dockerfile: infrastructure/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://skilltools_app:${POSTGRES_APP_PASSWORD}@db:5432/skilltools
+      APP_ORIGIN: https://${LIVE_DOMAIN:?Set the exact public hostname, without scheme or port}
+      GRADER_URL: http://runner:3100
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      REQUIRE_VERIFIED_EMAIL: ${REQUIRE_VERIFIED_EMAIL:-0}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
+    networks: [edge, data, grading]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=24m
+    depends_on:
+      db:
+        condition: service_healthy
+      runner:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  web:
+    build:
+      context: ../..
+      dockerfile: infrastructure/live/web.Dockerfile
+    restart: unless-stopped
+    environment:
+      LIVE_DOMAIN: ${LIVE_DOMAIN:?Set the exact public hostname}
+    volumes:
+      - type: bind
+        source: ${TLS_DIR:?Set the absolute certificate directory}
+        target: /etc/skilltools/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [edge]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /etc/nginx/conf.d:rw,noexec,nosuid,nodev,size=2m
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=64m
+      - /var/run:rw,noexec,nosuid,nodev,size=4m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    ports:
+      - "80:8080"
+      - "443:8443"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --noproxy '*' --resolve \"$$LIVE_DOMAIN:8443:127.0.0.1\" \"https://$$LIVE_DOMAIN:8443/api/v1/health\""]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+networks:
+  edge: {}
+  data:
+    internal: true
+  grading:
+    internal: true
+volumes:
+  pg-data:

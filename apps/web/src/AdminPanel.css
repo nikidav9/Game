@@ -28,3 +28,24 @@
 .st-admin-output>div,.st-admin-output>li{padding:.32rem;border-bottom:1px solid #554971;min-width:0}
 @media(max-width:700px){.st-admin-workspace{grid-template-columns:minmax(0,1fr)}}
 .st-admin-issues{padding-left:1.55rem}
+.st-graph-editor{min-width:0;display:grid;gap:.65rem}
+.st-graph-editor fieldset{margin:0;min-width:0;padding:.58rem;border:1px solid #665984;border-radius:8px;display:grid;gap:.65rem}
+.st-graph-editor legend{padding:0 .22rem;color:#ffe7ab;font-weight:700}
+.st-graph-editor label:not(.st-graph-toggle){display:grid;gap:.2rem;min-width:0}
+.st-graph-editor select{width:100%;min-width:0;max-width:100%;color:#f4f1e8;background:#101426;border:1px solid #655984;border-radius:5px;padding:.5rem}
+.st-graph-editor small{color:#c7bcda}
+.st-graph-editor .st-graph-toggle{display:flex;align-items:center;gap:.45rem}
+.st-graph-editor .st-graph-toggle input[type=checkbox]{width:1.15rem;height:1.15rem;flex:none}
+.st-graph-reference,.st-graph-effects{display:grid;gap:.35rem;border-block-start:1px solid #554971;padding-block-start:.45rem}
+.st-graph-editor :is(h5,p,ul){margin:0}
+.st-graph-reference ul{display:grid;gap:.25rem;list-style:none;padding-inline-start:0}
+.st-graph-reference li{display:flex;gap:.45rem;align-items:center;justify-content:space-between}
+.st-graph-reference li span{min-width:0;overflow-wrap:anywhere}
+.st-graph-inline,.st-graph-id{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:.4rem;align-items:end}
+.st-graph-id [role=alert]{grid-column:1/-1}
+.st-graph-effect-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.35rem}
+.st-graph-editor .secondary-button{min-height:44px}
+.st-graph-inline-error{color:#ffc0bf!important}
+.st-graph-status{color:#abf0bd}
+@media(max-width:850px){.st-graph-inline,.st-graph-id{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){.st-graph-effect-fields{grid-template-columns:minmax(0,1fr)}}
